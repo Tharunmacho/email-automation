@@ -5975,6 +5975,7 @@ def delete_user(user_id: str, admin: dict = Depends(require_page("users"))) -> d
 from app.attendance.api import router as attendance_router
 from app.payroll import router as payroll_router
 from app.reimbursements import router as reimbursements_router
+from app.mobile_calls import router as mobile_calls_router
 
 app.include_router(attendance_router)
 # Candidate matching lives under /job-orders/{id}/matching/... and needs the
@@ -5985,6 +5986,8 @@ app.include_router(matching_router)
 # Before payroll, whose `/{year}/{month}` would otherwise claim these paths.
 app.include_router(reimbursements_router)
 app.include_router(payroll_router)
+# Calls uploaded by the Call CRM Android app, and the staff views of them.
+app.include_router(mobile_calls_router)
 
 
 # Serve the static files from the Next.js export, when the build produced any.

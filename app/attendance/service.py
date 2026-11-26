@@ -153,8 +153,12 @@ class AttendanceService:
         now = datetime.now(timezone.utc)
         shift = self._shift(employee_id, request.attendance_date)
         start, end = shift_bounds(request.attendance_date, shift, self.policy.timezone_name)
-        if request.kind in {"late", "early_check_in", "work_from_home"} and now >= start:
+        # An early check-in only makes sense before the shift starts. Late and
+        # work-from-home can be asked for during the shift, until it ends.
+        if request.kind == "early_check_in" and now >= start:
             raise AttendanceError(f"{request.kind} permission must be requested before shift start")
+        if request.kind in {"late", "work_from_home"} and now >= end:
+            raise AttendanceError(f"{request.kind} permission must be requested before the shift ends")
         if request.kind == "early_exit":
             punches = self.repository.events_for_day(employee_id, request.attendance_date)
             if now >= end or any(row["action"] == "check_out" for row in punches):
@@ -188,9 +192,9 @@ class AttendanceService:
         if decision.approved and pending.get("kind") == "work_from_home":
             day = date.fromisoformat(pending["attendance_date"])
             shift = self._shift(pending["employee_id"], day)
-            start, _ = shift_bounds(day, shift, self.policy.timezone_name)
-            if datetime.now(timezone.utc) >= start:
-                raise AttendanceError("work-from-home must be approved before shift start")
+            _, end = shift_bounds(day, shift, self.policy.timezone_name)
+            if datetime.now(timezone.utc) >= end:
+                raise AttendanceError("work-from-home must be approved before the shift ends")
         result = self.repository.decide_permission(permission_id, {
             **decision.model_dump(), "decided_by": approver_id, "decided_at": datetime.now(timezone.utc),
             **_stage_fields(approvals),

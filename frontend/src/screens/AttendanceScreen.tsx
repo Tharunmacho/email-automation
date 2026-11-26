@@ -991,7 +991,7 @@ export default function AttendanceScreen({ user, onToast }: Props) {
                     <p className="attendance-form-note">
                       {kind === "early_check_in"
                         ? "Send this before your shift starts. Without an approved early check-in the system will not accept an early punch."
-                        : "This must be requested before your shift starts."}
+                        : "You can request this before or during your shift, until it ends."}
                     </p>
                   )}
                   {kind === "weekly_off" && (
