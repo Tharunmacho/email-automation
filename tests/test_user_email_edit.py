@@ -175,3 +175,21 @@ def test_email_edit_does_not_bypass_last_admin_guard(user_api):
     assert response.status_code == 409
     assert repository.get(admin.id).email == admin.email
     assert repository.get(admin.id).role == "admin"
+
+
+def test_deactivated_account_cannot_sign_in_but_keeps_its_record(user_api):
+    http, repository, accounts = user_api
+    staff = accounts["staff"]
+    assert repository.authenticate(staff.email, PASSWORD) is not None
+    assert http.get("/auth/me", headers=authorization(staff)).status_code == 200
+
+    response = http.patch(f"/users/{staff.id}", headers=authorization(accounts["admin"]), json={"active": False})
+    assert response.status_code == 200
+
+    # New sign-ins and sessions that were already open are both refused...
+    assert repository.authenticate(staff.email, PASSWORD) is None
+    assert http.get("/auth/me", headers=authorization(staff)).status_code == 401
+    # ...but the account and its history stay, and reactivating restores access.
+    assert repository.get(staff.id) is not None
+    http.patch(f"/users/{staff.id}", headers=authorization(accounts["admin"]), json={"active": True})
+    assert repository.authenticate(staff.email, PASSWORD) is not None

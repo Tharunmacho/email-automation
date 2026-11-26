@@ -278,6 +278,10 @@ class UserRepository:
             return None
         if doc.get("crm_access") is False:
             return None
+        # A deactivated account keeps its records but can no longer sign in.
+        # Accounts from before the flag existed have no `active` field.
+        if doc.get("active") is False:
+            return None
 
         self._coll.update_one({"_id": doc["_id"]}, {"$set": {"last_login_at": utcnow()}})
         return self._to_user(doc)

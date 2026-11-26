@@ -314,6 +314,9 @@ def current_user(
         raise HTTPException(status_code=401, detail="Account no longer exists")
     if not user.crm_access:
         raise HTTPException(status_code=401, detail="This account has no CRM access")
+    # Also ends sessions already open when the account was deactivated.
+    if not user.active:
+        raise HTTPException(status_code=401, detail="This account has been deactivated")
     return user.to_public()
 
 
