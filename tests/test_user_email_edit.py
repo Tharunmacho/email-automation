@@ -193,3 +193,21 @@ def test_deactivated_account_cannot_sign_in_but_keeps_its_record(user_api):
     assert repository.get(staff.id) is not None
     http.patch(f"/users/{staff.id}", headers=authorization(accounts["admin"]), json={"active": True})
     assert repository.authenticate(staff.email, PASSWORD) is not None
+
+
+def test_deactivation_date_is_recorded_once_and_cleared_on_reactivation(user_api):
+    http, repository, accounts = user_api
+    staff, admin = accounts["staff"], accounts["admin"]
+    assert repository.get(staff.id).deactivated_at is None
+
+    http.patch(f"/users/{staff.id}", headers=authorization(admin), json={"active": False})
+    first = repository.get(staff.id).deactivated_at
+    assert first is not None
+
+    # Saving the deactivated account again does not move the date on.
+    http.patch(f"/users/{staff.id}", headers=authorization(admin), json={"active": False, "name": "Renamed"})
+    assert repository.get(staff.id).deactivated_at == first
+
+    http.patch(f"/users/{staff.id}", headers=authorization(admin), json={"active": True})
+    assert repository.get(staff.id).deactivated_at is None
+    assert "deactivated_at" not in repository._coll.find_one({"_id": staff.id})

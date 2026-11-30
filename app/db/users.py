@@ -144,6 +144,10 @@ class User:
     #: False for an employee who is on attendance and payroll but never signs
     #: in to the CRM: they cannot log in and are never allocated candidates.
     crm_access: bool = True
+    #: When the account was last deactivated; None while it is active. Payroll
+    #: keeps a deactivated employee up to and including this month so their
+    #: final salary can still be worked out, paid and given a payslip.
+    deactivated_at: Optional[datetime] = None
 
     def to_public(self) -> dict:
         """The shape sent to the browser — never includes the hash."""
@@ -164,6 +168,7 @@ class User:
             "page_grants": self.page_grants or [],
             "action_grants": self.action_grants or [],
             "crm_access": self.crm_access,
+            "deactivated_at": self.deactivated_at.isoformat() if self.deactivated_at else None,
             # What the rail should actually show. Computed here so the browser
             # never has to reimplement the role rules to draw a menu.
             "pages": pages_for(self.role, self.page_grants),
@@ -193,6 +198,32 @@ def on_attendance(employee) -> bool:
 def no_login_email(user_id: str) -> str:
     """The placeholder address of an employee without CRM access."""
     return f"no-login-{user_id}@staff.local"
+
+
+def _deactivated_at(doc: dict) -> Optional[datetime]:
+    """When a deactivated account was switched off; None for an active one.
+
+    Accounts deactivated before the date was recorded fall back to their last
+    edit, which for those is almost always the deactivation itself.
+    """
+    if doc.get("active") is not False:
+        return None
+    return doc.get("deactivated_at") or doc.get("updated_at")
+
+
+def _activation_change(doc: dict, active: bool | None) -> tuple[dict, dict]:
+    """The `$set` / `$unset` that keep `deactivated_at` in step with `active`.
+
+    The date is written only when an active account is switched off, so saving
+    an already-deactivated account again does not move it into a later month.
+    """
+    if active is None:
+        return {}, {}
+    if active:
+        return {"active": True}, {"deactivated_at": ""}
+    if doc.get("active") is False:
+        return {"active": False}, {}
+    return {"active": False, "deactivated_at": utcnow()}, {}
 
 
 def _normalize(email: str) -> str:
@@ -266,6 +297,7 @@ class UserRepository:
             page_grants=doc.get("page_grants", []),
             action_grants=doc.get("action_grants", []),
             crm_access=doc.get("crm_access") is not False,
+            deactivated_at=_deactivated_at(doc),
         )
 
     def authenticate(self, email: str, password: str) -> Optional[User]:
@@ -504,8 +536,8 @@ class UserRepository:
             updates["role"] = role
             if role in EMPLOYEE_ROLES and not doc.get("staff_code"):
                 updates["staff_code"] = staff_code(user_id)
-        if active is not None:
-            updates["active"] = active
+        activation, unset = _activation_change(doc, active)
+        updates.update(activation)
         if password:
             updates["password_hash"] = hash_password(password)
         if keywords is not None:
@@ -528,8 +560,11 @@ class UserRepository:
                 action for action in action_grants if action in ACTION_PERMISSIONS
             ]
 
+        change: dict = {"$set": updates}
+        if unset:
+            change["$unset"] = unset
         try:
-            self._coll.update_one({"_id": user_id}, {"$set": updates})
+            self._coll.update_one({"_id": user_id}, change)
         except DuplicateKeyError as exc:
             # The unique email index also protects concurrent edits that pass
             # the friendly preflight lookup at the same time.
@@ -583,12 +618,15 @@ class UserRepository:
             updates["keywords"] = keywords
         if phone is not None:
             updates["phone"] = phone.strip()
-        if active is not None:
-            updates["active"] = active
+        activation, unset = _activation_change(doc, active)
+        updates.update(activation)
         if password:
             updates["password_hash"] = hash_password(password)
 
-        self._coll.update_one({"_id": staff_id}, {"$set": updates})
+        change: dict = {"$set": updates}
+        if unset:
+            change["$unset"] = unset
+        self._coll.update_one({"_id": staff_id}, change)
         return self.get(staff_id)
 
     def delete_user(self, user_id: str, *, role: str | None = None) -> bool:

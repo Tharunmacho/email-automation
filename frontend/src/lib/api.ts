@@ -787,6 +787,8 @@ export interface PayrollRow {
   staff_code?: string;
   /** False for payroll-only staff (no CRM access): no attendance, no deductions. */
   attendance_tracked?: boolean;
+  /** False for someone deactivated who is still owed this month's salary. */
+  active?: boolean;
   monthly_salary: number;
   deduction: number;
   net_salary: number;

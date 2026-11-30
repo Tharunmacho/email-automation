@@ -3,7 +3,7 @@ employees without CRM access."""
 from __future__ import annotations
 
 import io
-from datetime import date
+from datetime import date, datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -267,3 +267,34 @@ def test_payroll_only_staff_are_not_on_attendance():
         with pytest.raises(Exception) as refused:
             attendance_api._employee_id({"id": "admin", "role": "admin"}, "x")
     assert refused.value.status_code == 404
+
+
+def test_a_deactivated_employee_stays_on_payroll_until_their_last_month(api, monkeypatch):
+    # Deactivated on 20 August: August and earlier still show them so the
+    # final salary can be paid; September onwards does not.
+    monkeypatch.setattr(RAVI, "active", False)
+    monkeypatch.setattr(RAVI, "deactivated_at", datetime(YEAR, MONTH, 20, 6, tzinfo=timezone.utc), raising=False)
+    as_user(YOOSUF)
+    august = api.get(f"/payroll/{YEAR}/{MONTH}").json()["items"]
+    assert [item["employee_id"] for item in august] == [RAVI.id] and august[0]["active"] is False
+    assert [item["employee_id"] for item in api.get(f"/payroll/{YEAR}/{MONTH - 1}").json()["items"]] == [RAVI.id]
+    assert api.get(f"/payroll/{YEAR}/{MONTH + 1}").json()["items"] == []
+
+    # The final month can still be paid and given a payslip...
+    url = f"/payroll/{YEAR}/{MONTH}/employees/{RAVI.id}"
+    assert api.put(f"{url}/payslip-details", json={"payment_date": "2026-09-04"}).status_code == 200
+    assert api.put(f"{url}/status", json={"paid": True}).status_code == 200
+    assert api.get(f"{url}/payslip").status_code == 200
+    # ...and stays in August's history once paid.
+    assert row(api)["status"] == "paid"
+    # Nothing can be added to a month after they left.
+    later = api.post(f"/payroll/{YEAR}/{MONTH + 1}/incentives", json={"employee_id": RAVI.id, "amount": 9})
+    assert later.status_code == 404
+
+
+def test_the_last_payroll_month_follows_office_time(api, monkeypatch):
+    # 31 August 20:00 UTC is already 1 September in India.
+    monkeypatch.setattr(RAVI, "active", False)
+    monkeypatch.setattr(RAVI, "deactivated_at", datetime(YEAR, MONTH, 31, 20, tzinfo=timezone.utc), raising=False)
+    as_user(YOOSUF)
+    assert [item["employee_id"] for item in api.get(f"/payroll/{YEAR}/{MONTH + 1}").json()["items"]] == [RAVI.id]

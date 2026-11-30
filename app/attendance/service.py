@@ -27,6 +27,11 @@ class AttendanceError(ValueError):
 #: roster, and silently working through it would be a decision nobody made.
 _OVERRIDABLE_BY_DUTY_PLAN = frozenset({AttendanceStatus.WEEKLY_OFF, AttendanceStatus.HOLIDAY})
 
+#: Approved permissions that mean the person worked the whole day away from the
+#: office. Like a duty plan, one turns a weekly off or holiday into a working
+#: day, so a Sunday worked from home reads WFH instead of WO.
+_DUTY_PERMISSION_KINDS = frozenset({"official_duty", "work_from_home"})
+
 
 def _non_working_status(
     calendar_day: dict | None, *, planned_duty: bool, weekly_off: bool
@@ -125,10 +130,12 @@ class AttendanceService:
         # which hours apply from a date onwards and nothing about which days are
         # worked, so treating it as a plan made every Sunday after the first
         # rostered one a scheduled day the employee was then marked absent for.
-        planned_duty = bool(assignment and assignment.get("kind") == "planned_duty")
+        permissions = self.repository.approved_permissions(employee_id, day)
+        planned_duty = bool(assignment and assignment.get("kind") == "planned_duty") or any(
+            row.get("kind") in _DUTY_PERMISSION_KINDS for row in permissions
+        )
         is_weekly_off = day.weekday() == weekly_off_index and not planned_duty
         punches = self.repository.effective_punches_for_day(employee_id, day)
-        permissions = self.repository.approved_permissions(employee_id, day)
         adjustments = self.repository.adjustments_for_day(employee_id, day)
         recovered = sum(int(row.get("recovered_minutes", 0)) for row in adjustments if row.get("kind") == "time_recovery")
         status_override = next((row.get("status") for row in reversed(adjustments) if row.get("kind") == "status_override"), None)
@@ -189,12 +196,9 @@ class AttendanceService:
         pending = self.repository.permission(permission_id)
         if not pending or pending.get("status") != "pending":
             raise AttendanceError("pending permission not found")
-        if decision.approved and pending.get("kind") == "work_from_home":
-            day = date.fromisoformat(pending["attendance_date"])
-            shift = self._shift(pending["employee_id"], day)
-            _, end = shift_bounds(day, shift, self.policy.timezone_name)
-            if datetime.now(timezone.utc) >= end:
-                raise AttendanceError("work-from-home must be approved before the shift ends")
+        # No deadline on deciding: a request asked for in time may be approved
+        # after its date has passed, and the day is recalculated on every read,
+        # so the approval shows in attendance and payroll straight away.
         result = self.repository.decide_permission(permission_id, {
             **decision.model_dump(), "decided_by": approver_id, "decided_at": datetime.now(timezone.utc),
             **_stage_fields(approvals),

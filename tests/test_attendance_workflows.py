@@ -164,6 +164,71 @@ def test_an_early_check_in_must_be_requested_before_the_shift_starts(env):
 
 
 # --------------------------------------------------------------------------- #
+#  Requests decided after their date
+# --------------------------------------------------------------------------- #
+def _ask_in_time(env, day: date, kind: str) -> dict:
+    """File a request at 09:00 IST on its own day, inside every request window."""
+    with patch("app.attendance.service.datetime") as clock:
+        clock.now.return_value = datetime(day.year, day.month, day.day, 3, 30, tzinfo=timezone.utc)
+        return env.request_permission("staff-1", PermissionRequest(
+            attendance_date=day, kind=kind, reason="Asked for on the day",
+        ))
+
+
+def _decide_a_week_later(env, permission: dict, day: date) -> dict:
+    with patch("app.attendance.service.datetime") as clock:
+        clock.now.return_value = datetime(day.year, day.month, day.day + 7, 6, 0, tzinfo=timezone.utc)
+        return env.decide_permission(
+            permission["id"], PermissionDecision(approved=True, reason="Approved late"), "manager-1",
+        )
+
+
+def test_work_from_home_can_be_approved_after_its_date_and_counts(env):
+    """A request left waiting past the shift is still approvable, and pays the day."""
+    monday = date(2026, 9, 7)
+    assert env.day("staff-1", monday)["status"] == "A"
+
+    decided = _decide_a_week_later(env, _ask_in_time(env, monday, "work_from_home"), monday)
+
+    assert decided["status"] == "approved"
+    day = env.day("staff-1", monday)
+    assert day["status"] == "WFH"
+    assert day["unpaid_minutes"] == 0
+    assert day["uncovered_minutes"] == 0
+
+
+def test_an_approved_work_from_home_on_a_weekly_off_reads_wfh(env):
+    """A Sunday worked from home shows as worked, not as the weekly off."""
+    env.repository.set_employee_policy("staff-1", {"weekly_off_pattern": "sunday"})
+    sunday = date(2026, 9, 6)
+    permission = _ask_in_time(env, sunday, "work_from_home")
+    assert env.day("staff-1", sunday)["status"] == "WO"  # still only pending
+
+    _decide_a_week_later(env, permission, sunday)
+
+    day = env.day("staff-1", sunday)
+    assert day["status"] == "WFH"
+    assert day["unpaid_minutes"] == 0
+    # Only that Sunday: the next one is still off.
+    assert env.day("staff-1", date(2026, 9, 13))["status"] == "WO"
+
+
+def test_an_approved_official_duty_on_a_holiday_reads_od(env):
+    env.repository.set_calendar_day({"employee_id": "staff-1", "attendance_date": "2026-09-08",
+                                     "status": "H", "reason": "Festival"})
+    _decide_a_week_later(env, _ask_in_time(env, date(2026, 9, 8), "official_duty"), date(2026, 9, 8))
+    assert env.day("staff-1", date(2026, 9, 8))["status"] == "OD"
+
+
+def test_approved_leave_still_outranks_a_work_from_home(env):
+    """Leave is a decision somebody made; a duty approval does not erase it."""
+    env.repository.set_calendar_day({"employee_id": "staff-1", "attendance_date": "2026-09-09",
+                                     "status": "UL", "reason": "Leave"})
+    _decide_a_week_later(env, _ask_in_time(env, date(2026, 9, 9), "work_from_home"), date(2026, 9, 9))
+    assert env.day("staff-1", date(2026, 9, 9))["status"] == "UL"
+
+
+# --------------------------------------------------------------------------- #
 #  Workflow B — extra OT
 # --------------------------------------------------------------------------- #
 def test_a_staff_request_is_approved_by_a_manager(env):

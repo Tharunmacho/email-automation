@@ -299,7 +299,7 @@ export default function PayrollScreen({ user, onToast }: Props) {
                             <td>
                               <span className="payroll-who">
                                 <span className={`payroll-avatar ${paid ? "is-paid" : ""}`}>{initialsOf(row.name)}</span>
-                                <span><strong>{row.name}</strong><small>{row.staff_code || "Employee"} · <span className={row.branch ? "" : "payroll-branch-unset"}>{row.branch || "Unassigned"}</span></small></span>
+                                <span><strong>{row.name}</strong><small>{row.staff_code || "Employee"} · <span className={row.branch ? "" : "payroll-branch-unset"}>{row.branch || "Unassigned"}</span>{row.active === false && <> · <span className="payroll-deactivated">Deactivated</span></>}</small></span>
                               </span>
                             </td>
                             <td>{row.attendance_tracked === false ? <span className="payroll-extras-sub">Payroll only</span> : `${row.required_working_days} / ${row.calendar_days}`}</td>
@@ -421,6 +421,7 @@ function EmployeePayCard({ row, busy, canManage, payslipHref, onSave, onTogglePa
             <span className={row.branch ? "" : "payroll-branch-unset"}>
               {row.branch || "Unassigned"}
             </span>
+            {row.active === false && <>{" · "}<span className="payroll-deactivated">Deactivated</span></>}
           </p>
         </div>
         <span className={`payroll-state ${paid ? "is-paid" : "is-review"}`}>

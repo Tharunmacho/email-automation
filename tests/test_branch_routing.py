@@ -305,9 +305,9 @@ from app.payroll import _visible_employees, update_employee_payroll, EmployeePay
 
 def test_each_manager_sees_only_their_branch_in_payroll():
     with patch("app.payroll.users", Users()):
-        assert {e.id for e in _visible_employees(as_user(NOORUL))} == {"noorul", "sreya"}
-        assert {e.id for e in _visible_employees(as_user(RAFI))} == {"rafi", "ravi"}
-        assert {e.id for e in _visible_employees(as_user(ADMIN))} == {"noorul", "rafi", "sreya", "ravi"}
+        assert {e.id for e in _visible_employees(as_user(NOORUL), 2026, 9)} == {"noorul", "sreya"}
+        assert {e.id for e in _visible_employees(as_user(RAFI), 2026, 9)} == {"rafi", "ravi"}
+        assert {e.id for e in _visible_employees(as_user(ADMIN), 2026, 9)} == {"noorul", "rafi", "sreya", "ravi"}
 
 
 def test_a_manager_cannot_change_the_other_branchs_salary(repository):

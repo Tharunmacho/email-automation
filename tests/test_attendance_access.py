@@ -209,7 +209,7 @@ def test_manager_approval_inbox_contains_staff_only():
 
 def test_staff_payroll_is_scoped_to_the_signed_in_employee():
     with patch("app.payroll.users", FakeUsers()):
-        visible = _visible_employees({"id": "staff-2", "role": "staff"})
+        visible = _visible_employees({"id": "staff-2", "role": "staff"}, 2026, 9)
 
     assert [employee.id for employee in visible] == ["staff-2"]
 

@@ -76,22 +76,43 @@ def _admin(user: dict = Depends(current_user)) -> dict:
     return user
 
 
-def _visible_employees(user: dict):
+def on_payroll(employee, year: int, month: int) -> bool:
+    """Whether the employee belongs on this month's payroll.
+
+    Deactivating someone mid-month must not drop the salary they are still
+    owed: a deactivated employee stays on the payroll of the month they were
+    deactivated in (office time) and every month before it, so the final
+    salary can be worked out, marked paid and given a payslip. From the next
+    month on they are gone.
+    """
+    if getattr(employee, "active", True):
+        return True
+    deactivated_at = getattr(employee, "deactivated_at", None)
+    if deactivated_at is None:
+        return False
+    last = local_day(deactivated_at)
+    return (year, month) <= (last.year, last.month)
+
+
+def _visible_employees(user: dict, year: int, month: int):
     """Staff see their own row; managers their own branch; admins everyone.
 
     Noorul sees Royapettah and Rafi sees Mount Road (see `app.branches`).
+    Deactivated employees are included for the months they are still owed
+    (see `on_payroll`).
     """
     if user.get("role") == STAFF_ROLE:
         employee = users.get(user["id"])
-        return [employee] if employee and employee.active else []
+        return [employee] if employee and on_payroll(employee, year, month) else []
+    employees = [
+        employee for employee in users.list_employees(include_inactive=True)
+        if on_payroll(employee, year, month)
+    ]
     if user.get("role") == ADMIN_ROLE:
-        return users.list_employees(include_inactive=False)
+        return employees
     if user.get("role") in MANAGER_ROLES:
         manager = users.get(user["id"])
-        return [
-            employee for employee in users.list_employees(include_inactive=False)
-            if can_see(manager, employee, users)
-        ]
+        return [employee for employee in employees if can_see(manager, employee, users)]
     raise HTTPException(status_code=403, detail="Payroll access required")
 
 
@@ -179,6 +200,8 @@ def _employee_row(employee, year: int, month: int, attendance_repo, attendance, 
         "branch": branch_of(employee),
         "staff_code": employee.staff_code,
         "attendance_tracked": tracked,
+        # False for someone deactivated who is still owed this month's salary.
+        "active": getattr(employee, "active", True) is not False,
         "monthly_salary": monthly_salary,
         "deduction": deduction,
         "net_salary": round(max(0, monthly_salary - deduction), 2),
@@ -254,7 +277,8 @@ def payroll_month(year: int, month: int, branch: str | None = Query(default=None
     runs = get_db()[RUNS]
     rows = []
     wanted = normalize_branch(branch).casefold() if branch else None
-    for employee in _visible_employees(user):
+    visible = _visible_employees(user, year, month)
+    for employee in visible:
         if wanted is not None and branch_of(employee).casefold() != wanted:
             continue
         rows.append(_employee_row(employee, year, month, attendance_repo, attendance, runs))
@@ -270,7 +294,7 @@ def payroll_month(year: int, month: int, branch: str | None = Query(default=None
         "paid_leave_allowance_days": 1,
         "items": rows,
         "branch": branch,
-        "branches": _branch_names(_visible_employees(user)),
+        "branches": _branch_names(visible),
         "can_override": user.get("role") == ADMIN_ROLE,
         "payslips_available": payslip_available(year, month),
     }
@@ -358,7 +382,7 @@ def override_net_payable(year: int, month: int, employee_id: str, payload: NetPa
 @router.get("/{year}/{month}/net-payable-logs")
 def net_payable_logs(year: int, month: int, user: dict = Depends(_manager)) -> dict:
     """Who overrode which net payable, from what to what, and why."""
-    visible = {employee.id for employee in _visible_employees(user)}
+    visible = {employee.id for employee in _visible_employees(user, year, month)}
     rows = []
     for row in get_db()[OVERRIDE_LOGS].find({"year": year, "month": month}).sort("created_at", DESCENDING):
         if row["employee_id"] not in visible:
@@ -558,8 +582,8 @@ def render_payslip_pdf(row: dict, employee, year: int, month: int, reimbursement
     return data
 
 
-def _payslip_employee(user: dict, employee_id: str):
-    employee = next((e for e in _visible_employees(user) if e.id == employee_id), None)
+def _payslip_employee(user: dict, employee_id: str, year: int, month: int):
+    employee = next((e for e in _visible_employees(user, year, month) if e.id == employee_id), None)
     if employee is None:
         raise HTTPException(status_code=404, detail="Employee not found")
     return employee
@@ -571,7 +595,7 @@ def _payslip_employee(user: dict, employee_id: str):
 @router.get("/{year}/{month}/incentives")
 def list_incentives(year: int, month: int, user: dict = Depends(current_user)) -> dict:
     """The month's incentives: own for staff, their branch for managers, all for admins."""
-    visible = {employee.id for employee in _visible_employees(user)}
+    visible = {employee.id for employee in _visible_employees(user, year, month)}
     items = [row for row in _incentives(get_db(), year, month) if row["employee_id"] in visible]
     return {"items": items, "can_manage": user.get("role") in {ADMIN_ROLE, *MANAGER_ROLES}}
 
@@ -581,7 +605,7 @@ def add_incentive(year: int, month: int, payload: IncentiveIn, user: dict = Depe
     """Record one incentive; it is added to that month's net payable."""
     if month < 1 or month > 12:
         raise HTTPException(status_code=422, detail="month must be between 1 and 12")
-    employee = _payslip_employee(user, payload.employee_id)
+    employee = _payslip_employee(user, payload.employee_id, year, month)
     _require_payroll_authority(user, employee)
     doc = {
         "_id": uuid.uuid4().hex,
@@ -609,7 +633,7 @@ def delete_incentive(year: int, month: int, incentive_id: str, user: dict = Depe
     doc = get_db()[INCENTIVES].find_one({"_id": incentive_id, "year": year, "month": month})
     if not doc:
         raise HTTPException(status_code=404, detail="Incentive not found")
-    employee = _payslip_employee(user, doc["employee_id"])
+    employee = _payslip_employee(user, doc["employee_id"], year, month)
     _require_payroll_authority(user, employee)
     get_db()[INCENTIVES].delete_one({"_id": incentive_id})
     log.info("Incentive %s for %s %04d-%02d removed by %s", incentive_id, employee.id, year, month, user.get("email"))
@@ -622,7 +646,7 @@ def save_payslip_details(year: int, month: int, employee_id: str, payload: Paysl
 
     The staff member can download their payslip once a payment date is recorded.
     """
-    employee = _payslip_employee(user, employee_id)
+    employee = _payslip_employee(user, employee_id, year, month)
     _require_payroll_authority(user, employee)
     if not payslip_available(year, month):
         raise HTTPException(status_code=409, detail="The payslip is generated on the last day of the month")
@@ -643,7 +667,7 @@ def save_payslip_details(year: int, month: int, employee_id: str, payload: Paysl
 @router.get("/{year}/{month}/employees/{employee_id}/payslip")
 def download_payslip(year: int, month: int, employee_id: str, user: dict = Depends(current_user)) -> Response:
     """The month's payslip as a PDF, once its payment date has been recorded."""
-    employee = _payslip_employee(user, employee_id)
+    employee = _payslip_employee(user, employee_id, year, month)
     if not payslip_available(year, month):
         raise HTTPException(status_code=409, detail="The payslip is generated on the last day of the month")
     row = _row_for(employee, year, month)
