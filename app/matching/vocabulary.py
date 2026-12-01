@@ -35,6 +35,13 @@ STOP_WORDS = frozenset({
     "skilled", "semi", "general", "staff", "worker", "work", "job", "post", "position",
     "required", "urgent", "urgently", "need", "needed", "vacancy", "candidate", "year", "years",
     "experience", "good", "knowledge", "ability", "able", "must", "should", "will", "can",
+    # A title suffix ("Parotta Master", "Tea Master") and a skill filler
+    # ("B2 German Language"): neither says which job or which skill.
+    "master", "language",
+    # Rank, not trade: an "Executive Sales Manager" shares two words with
+    # "HR Executives / HR Managers" and no work at all.
+    "executive", "manager", "assistant", "officer", "associate", "incharge", "specialist",
+    "professional", "team", "member",
 })
 
 
@@ -102,6 +109,17 @@ EQUIVALENTS: Tuple[Tuple[str, ...], ...] = (
     ("msoffice", "ms office", "microsoft office"),
     ("excel", "ms excel", "microsoft excel"),
     ("tally", "tally erp"),
+    # Degrees, however the dots fell: "B.Sc.Nursing", "B. Sc Nursing" and
+    # "BSc Nursing" are one qualification.
+    ("bsc", "b sc"),
+    ("msc", "m sc"),
+    ("bcom", "b com"),
+    ("mcom", "m com"),
+    ("btech", "b tech"),
+    ("bpharm", "b pharm"),
+    ("dpharm", "d pharm"),
+    # Languages, as German orders and certificates name them
+    ("german", "deutsch"),
 )
 
 
@@ -201,7 +219,13 @@ TRADES: Dict[str, Trade] = {
     ), ("instrument_tech", "electrical_engineer", "hvac", "mechanic")),
     "instrument_tech": Trade("Instrument technician", (
         "instrument technician", "instrumentation", "instrument fitter", "calibration technician",
+        "instrument mechanic", "instrument engineer", "analyser technician", "analyzer technician",
+        "analyser", "analyzer",
     ), ("electrical_engineer",)),
+    "electronics": Trade("Electronics technician / engineer", (
+        "electronics", "electronic engineer", "electronics engineer", "electronics technician",
+        "electronics and communication", "embedded engineer", "automation engineer",
+    ), ("electrician", "instrument_tech")),
     "electrical_engineer": Trade("Electrical engineer", (
         "electrical engineer", "electrical supervisor", "electrical foreman",
     )),
@@ -275,10 +299,14 @@ TRADES: Dict[str, Trade] = {
     # Hospitality, care and services
     "cook": Trade("Cook / chef", (
         "cook", "chef", "commis", "commis chef", "tandoor", "tandoori", "cooking", "kitchen",
-        "baker", "bakery", "pastry",
+        "baker", "bakery", "pastry", "sous chef", "line cook",
+        # The Gulf's specialist cooks, ordered by the dish they make.
+        "parotta", "porotta", "barotta", "biryani", "briyani", "biriyani", "shawarma",
+        "sandwich maker", "pizza maker",
     ), ("waiter",)),
     "waiter": Trade("Waiter", (
-        "waiter", "waitress", "barista", "food service", "restaurant service",
+        "waiter", "waitress", "barista", "food service", "restaurant service", "steward",
+        "tea master", "tea maker", "karak", "coffee maker", "juice maker", "bartender",
     ), ("housekeeping",)),
     "housekeeping": Trade("Housekeeping / cleaner", (
         "housekeeping", "housekeeper", "room attendant", "cleaner", "cleaning", "janitor",
@@ -289,11 +317,28 @@ TRADES: Dict[str, Trade] = {
     )),
     "nurse": Trade("Nurse", (
         "nurse", "nursing", "staff nurse", "registered nurse", "gnm", "anm", "icu nurse",
+        "ward nurse", "nursing officer", "nursing tutor", "midwife", "bsc nursing", "msc nursing",
     ), ("caregiver",)),
+    # Care work that says "nursing" without being nursing. Listed as phrases so
+    # the longer name wins: "nursing assistant" is a caregiver, not a nurse.
     "caregiver": Trade("Caregiver", (
         "caregiver", "care giver", "caretaker", "patient care", "home nurse", "nanny",
+        "nursing assistant", "nursing aide", "nursing care worker", "care worker", "home nursing",
+        "home nursing assistant", "general duty assistant", "patient care assistant",
+        "elderly care", "elder care",
     )),
-    "tailor": Trade("Tailor", ("tailor", "sewing", "sewing machine operator", "stitching")),
+    "doctor": Trade("Doctor / dentist", (
+        "doctor", "physician", "mbbs", "medical officer", "dentist", "dental surgeon", "bds",
+        "associate dentist",
+    )),
+    "lab_tech": Trade("Lab technician", (
+        "lab technician", "laboratory technician", "lab tech", "lab assistant", "dmlt", "bmlt",
+        "medical lab", "phlebotomist",
+    )),
+    "tailor": Trade("Tailor", (
+        "tailor", "tailoring", "sewing", "sewing machine operator", "stitching", "embroidery",
+        "garment", "sewing operator",
+    )),
     "beautician": Trade("Beautician / barber", ("beautician", "hairdresser", "barber", "salon")),
     # Office
     "accountant": Trade("Accountant", (
@@ -317,10 +362,24 @@ TRADES: Dict[str, Trade] = {
         "full stack", "frontend developer", "backend developer", "it support",
         "system administrator",
     )),
+    "hr": Trade("HR", (
+        "hr executive", "hr manager", "hr assistant", "hr generalist", "hr officer", "hr admin",
+        "human resources", "human resource", "recruiter", "talent acquisition",
+    ), ("admin",)),
+    # Factory floor
+    "production_operator": Trade("Production / machine operator", (
+        "production operator", "machine operator", "process operator", "assembly line",
+        "assembly operator", "assembler", "production worker", "manufacturing operator",
+        "line operator", "production associate",
+    ), ("machinist", "printing")),
+    "printing": Trade("Printing press operator", (
+        "printing press", "press operator", "offset printing", "offset press", "offset print",
+        "web offset", "printing machine operator", "print operator",
+    )),
     # Generic: says nothing about which trade, so never grounds a skip.
     "helper": Trade("Helper / general worker", (
-        "helper", "labour", "labourer", "laborer", "general worker", "construction worker",
-        "unskilled worker", "general labour",
+        "helper", "labour", "labourer", "laborer", "labor", "general worker", "construction worker",
+        "unskilled worker", "unskilled", "general labour", "loading", "loader",
     )),
 }
 
@@ -376,3 +435,82 @@ def related_to(keys: Iterable[str]) -> FrozenSet[str]:
 
 def labels(keys: Iterable[str]) -> str:
     return ", ".join(sorted(TRADES[key].label for key in keys if key in TRADES))
+
+
+# --------------------------------------------------------------------------- #
+#  Qualifications
+# --------------------------------------------------------------------------- #
+@dataclass(frozen=True)
+class Qualification:
+    label: str
+    #: How an order, a CV or an intake answer names it.
+    names: Tuple[str, ...]
+    #: The trade it qualifies someone for, when it names one.
+    trade: str = ""
+
+
+#: Degrees, diplomas and certificates orders actually ask for. An order lists
+#: them in its remarks ("B.Sc.Nursing, GNM, M.Sc Nursing") or its skills
+#: ("ITI (NCVT/SCVT)"); any one of those it lists is enough.
+QUALIFICATIONS: Dict[str, Qualification] = {
+    "bsc_nursing": Qualification("B.Sc Nursing", (
+        "bsc nursing", "bachelor of science in nursing", "bachelor of nursing",
+        "post basic bsc nursing", "pb bsc nursing",
+    ), "nurse"),
+    "msc_nursing": Qualification("M.Sc Nursing", (
+        "msc nursing", "master of science in nursing", "master of nursing",
+    ), "nurse"),
+    "gnm": Qualification("GNM", (
+        "gnm", "general nursing and midwifery", "general nursing midwifery", "general nursing",
+        "diploma in nursing", "diploma in general nursing",
+    ), "nurse"),
+    "anm": Qualification("ANM", (
+        "anm", "auxiliary nurse midwife", "auxiliary nursing midwifery", "auxillary nurse midwife",
+        "multipurpose health worker",
+    ), "nurse"),
+    "mbbs": Qualification("MBBS", ("mbbs", "bachelor of medicine"), "doctor"),
+    "bds": Qualification("BDS", ("bds", "bachelor of dental surgery"), "doctor"),
+    "dmlt": Qualification("DMLT / BMLT", (
+        "dmlt", "bmlt", "medical laboratory technology", "medical lab technology",
+    ), "lab_tech"),
+    "pharmacy": Qualification("Pharmacy", ("bpharm", "dpharm", "bachelor of pharmacy", "diploma in pharmacy")),
+    "iti": Qualification("ITI", ("iti", "ncvt", "scvt", "industrial training institute")),
+    "bcom": Qualification("B.Com", ("bcom", "bachelor of commerce"), "accountant"),
+    "mcom": Qualification("M.Com", ("mcom", "master of commerce"), "accountant"),
+    "chartered_accountant": Qualification("CA / CMA", (
+        "chartered accountant", "cost accountant", "cma",
+    ), "accountant"),
+    "mba": Qualification("MBA", ("mba",)),
+    "nebosh": Qualification("NEBOSH", ("nebosh",), "safety_officer"),
+    "iosh": Qualification("IOSH", ("iosh",), "safety_officer"),
+    "cswip": Qualification("CSWIP", ("cswip",), "qaqc"),
+}
+
+
+def _build_qualifications() -> Tuple[re.Pattern, Dict[str, str]]:
+    owner: Dict[str, str] = {}
+    for key, qualification in QUALIFICATIONS.items():
+        for name in qualification.names:
+            phrase = normalise(name)
+            if phrase:
+                owner.setdefault(phrase, key)
+    phrases = sorted(owner, key=len, reverse=True)
+    pattern = re.compile(r"(?<![a-z0-9+#])(?:" + "|".join(re.escape(p) for p in phrases) + r")(?![a-z0-9+#])")
+    return pattern, owner
+
+
+_QUAL_PATTERN, _QUAL_OWNER = _build_qualifications()
+
+
+def qualifications_in_normalised(text: str) -> FrozenSet[str]:
+    """Qualifications named in text that has already been through `normalise`."""
+    return frozenset(_QUAL_OWNER[name] for name in set(_QUAL_PATTERN.findall(text)))
+
+
+def qualifications_in(text: str) -> FrozenSet[str]:
+    """Every qualification named anywhere in `text`."""
+    return qualifications_in_normalised(normalise(text))
+
+
+def qualification_labels(keys: Iterable[str]) -> str:
+    return ", ".join(sorted(QUALIFICATIONS[key].label for key in keys if key in QUALIFICATIONS))

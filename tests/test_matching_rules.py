@@ -184,7 +184,7 @@ def test_the_same_trade_in_other_words_is_credited():
                    person("cook", "Commis Chef", skills=["Tandoor"], years=8))
     assert found["fab"].matched_skills == ["TIG Welding", "Blueprint Reading"]
     assert found["fab"].category == scoring.STRONG
-    assert found["cook"].category == scoring.LOW and found["cook"].score < 20
+    assert found["cook"].category == scoring.NOT_A_FIT and found["cook"].score < 20
 
 
 def test_a_misspelling_still_counts():

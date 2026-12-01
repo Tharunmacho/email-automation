@@ -29,7 +29,7 @@ from typing import Any, Dict, List, Optional
 
 #: Bumped whenever this normalisation changes in a way that could change a
 #: score. It is part of the spec fingerprint, so bumping it re-ranks everything.
-SPEC_VERSION = "spec-1"
+SPEC_VERSION = "spec-2"
 
 #: Orders that are a live shortlist. `FILLED` and `CLOSED` are history: they
 #: are still ranked, but the screen says the ranking is for reference.
@@ -87,6 +87,11 @@ class MatchSpec:
     work_eligibility: str = ""
     availability_by: str = ""
     requirements: List[Requirement] = field(default_factory=list)
+    #: Qualifications the order names anywhere — its remarks ("B.Sc.Nursing,
+    #: GNM, M.Sc Nursing"), its skills ("ITI (NCVT/SCVT)"), its title. Any one
+    #: of them is enough, and they are scored, never a gate: the remarks field
+    #: is free text, not a field that says "mandatory".
+    accepted_qualifications: List[str] = field(default_factory=list)
 
     @property
     def is_active(self) -> bool:
@@ -133,6 +138,7 @@ class MatchSpec:
             "work_eligibility": self.work_eligibility,
             "availability_by": self.availability_by,
             "requirements": [item.as_dict() for item in self.requirements],
+            "accepted_qualifications": list(self.accepted_qualifications),
             "spec_version": SPEC_VERSION,
         }
 
@@ -266,6 +272,17 @@ def normalize_job_order(order: Dict[str, Any]) -> MatchSpec:
             kind=MANDATORY, value=work_eligibility, source="workEligibility",
         ))
 
+    # A gender the order's own title states — "Staff Nurse (Male)" for a male
+    # ward. Read from the title and designation only, and only when exactly one
+    # is named: a description saying "male and female" states no requirement.
+    named = {word.lower() for word in re.findall(r"\b(male|female)\b", f"{title} {designation}", re.I)}
+    if len(named) == 1:
+        gender = named.pop()
+        requirements.append(Requirement(
+            key="gender", label=f"{gender.capitalize()} candidates", kind=MANDATORY,
+            value=gender, source="title",
+        ))
+
     min_age, max_age = _int(order.get("minAge")), _int(order.get("maxAge"))
     if min_age or max_age:
         # Stated by the order and unanswerable by the record: no date of birth
@@ -277,6 +294,11 @@ def normalize_job_order(order: Dict[str, Any]) -> MatchSpec:
             key="age-band", label=f"Age {band}", kind=MANDATORY,
             value=band, source="minAge/maxAge",
         ))
+
+    from app.matching import vocabulary
+
+    qualification_text = " . ".join([designation, title, *required_skills, _text(order.get("description"))])
+    accepted = sorted(vocabulary.qualifications_in(qualification_text))
 
     return MatchSpec(
         order_id=_text(order.get("id")),
@@ -303,6 +325,7 @@ def normalize_job_order(order: Dict[str, Any]) -> MatchSpec:
         work_eligibility=work_eligibility,
         availability_by=_text(order.get("availabilityBy") or order.get("availability_by")),
         requirements=requirements,
+        accepted_qualifications=accepted,
     )
 
 
@@ -325,6 +348,9 @@ def spec_fingerprint(spec: MatchSpec) -> str:
         "description": spec.description,
         "availability_by": spec.availability_by,
         "requirements": sorted(item.key for item in spec.requirements),
+        "accepted_qualifications": list(spec.accepted_qualifications),
+        "min_age": spec.min_age,
+        "max_age": spec.max_age,
         "min_experience_years": spec.min_experience_years,
         "spec_version": SPEC_VERSION,
     }

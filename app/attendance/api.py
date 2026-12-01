@@ -13,7 +13,7 @@ from pydantic import BaseModel, Field
 
 from app.api.routes import current_user, require_admin, require_service_key, users
 from app.attendance.engine import calculate_month, local_day, lop_amount, policy_for_month
-from app.attendance.models import AdjustmentRequest, CalendarDayRequest, CoverNomination, CoverResponse, DutyPlanRequest, ExtraOTDecision, ExtraOTRequest, PermissionDecision, PermissionRequest, PunchRequest, ShiftAssignmentRequest, WeeklyOffRequest
+from app.attendance.models import AdjustmentRequest, AttendanceCorrectionRequest, CalendarDayRequest, CoverNomination, CoverResponse, DutyPlanRequest, ExtraOTDecision, ExtraOTRequest, PermissionDecision, PermissionRequest, PunchRequest, ShiftAssignmentRequest, WeeklyOffRequest
 from app.attendance.repository import AttendanceRepository
 from app.attendance.service import LEAVE_KINDS, WEEKDAYS, AttendanceError, AttendanceService
 from app.attendance.sites import OffSiteError, check_on_site
@@ -927,10 +927,8 @@ def create_adjustment(payload: AdjustmentRequest, admin: dict = Depends(require_
     return {"status": "recorded", "adjustment": adjustment}
 
 
-@router.get("/status-overrides")
-def status_override_history(employee_id: str | None = None, admin: dict = Depends(require_admin)) -> dict:
-    """Every manual status change, newest first, with who made it."""
-    rows = service().repository.status_overrides(employee_id)
+def _name_lookup():
+    """A cached user-id → display-name function for one response."""
     names: dict[str, str] = {}
 
     def name_of(user_id: str | None) -> str:
@@ -940,6 +938,112 @@ def status_override_history(employee_id: str | None = None, admin: dict = Depend
             person = users.get(user_id)
             names[user_id] = (getattr(person, "name", None) or getattr(person, "email", None) or user_id) if person else user_id
         return names[user_id]
+
+    return name_of
+
+
+#: Who may edit a day's attendance outright. It changes pay, so it is the
+#: finance manager's call; the Super Admin can do anything they can.
+_EDITOR_ROLES = frozenset({ADMIN_ROLE, FINANCE_MANAGER_ROLE})
+
+#: How each correction reads in a notification.
+_CORRECTION_LABELS = {
+    "P": "Present",
+    "WFH": "Work from home",
+    "OD": "Official duty",
+    "A": "Absent",
+    "calculated": "the corrected check-in/check-out times",
+}
+
+
+def require_attendance_editor(user: dict = Depends(current_user)) -> dict:
+    if user.get("role") not in _EDITOR_ROLES:
+        raise HTTPException(status_code=403, detail="Finance manager or Super Admin role required")
+    return user
+
+
+def _notify_correction(correction: dict, editor: dict, timezone_name: str) -> None:
+    """Tell the employee their day was changed, by whom and why."""
+    who = users.get(editor["id"])
+    name = (getattr(who, "name", None) or getattr(who, "email", None)) if who else None
+    times = " – ".join(
+        _office_time(correction[key], timezone_name)
+        for key in ("check_in", "check_out") if correction.get(key)
+    )
+    try:
+        NotificationRepository().record(
+            correction["employee_id"], type=ATTENDANCE_REQUEST,
+            title="Attendance updated",
+            message=(
+                f"{name or 'The finance manager'} set your attendance for {correction['attendance_date']} to "
+                f"{_CORRECTION_LABELS.get(correction.get('status'), correction.get('status'))}"
+                f"{f' ({times})' if times else ''}. Remarks: {correction.get('reason', '')}"
+            ),
+        )
+    except Exception as exc:  # noqa: BLE001 - the correction is saved either way
+        log.warning("Attendance correction %s could not notify the employee: %s", correction.get("id"), exc)
+
+
+@router.post("/corrections", status_code=201)
+def correct_attendance(payload: AttendanceCorrectionRequest, editor: dict = Depends(require_attendance_editor)) -> dict:
+    """Edit one employee's day: its status, check-in and check-out, with remarks.
+
+    The finance manager edits the staff they already see in Team attendance;
+    the Super Admin edits anyone. Nobody edits their own day.
+    """
+    employee_id = _employee_id(editor, payload.employee_id)
+    if employee_id == editor["id"]:
+        raise HTTPException(status_code=403, detail="You cannot edit your own attendance; the Super Admin can")
+    attendance = service()
+    correction = _conflict(lambda: attendance.correct(payload, editor["id"]))
+    _notify_correction(correction, editor, attendance.policy.timezone_name)
+    return {
+        "status": "recorded",
+        "correction": correction,
+        "attendance": attendance.day(employee_id, payload.attendance_date),
+    }
+
+
+@router.get("/corrections")
+def attendance_change_log(employee_id: str | None = None, editor: dict = Depends(require_attendance_editor)) -> dict:
+    """Every manual change to attendance, newest first: who, when, what and why.
+
+    Corrections and the older label-only status overrides alike, limited to the
+    employees this editor may see.
+    """
+    if editor.get("role") == ADMIN_ROLE and not employee_id:
+        scope = None
+    else:
+        visible = _visible_employee_ids(editor, employee_id)
+        scope = [visible] if isinstance(visible, str) else visible
+    rows = service().repository.manual_changes(scope)
+    name_of = _name_lookup()
+    return {"items": [
+        {
+            "id": row["id"],
+            "kind": row.get("kind"),
+            "employee_id": row["employee_id"],
+            "employee_name": name_of(row["employee_id"]),
+            "attendance_date": row["attendance_date"],
+            "status": row.get("status"),
+            "previous_status": row.get("previous_status"),
+            "check_in": row.get("check_in"),
+            "check_out": row.get("check_out"),
+            "previous_check_in": row.get("previous_check_in"),
+            "previous_check_out": row.get("previous_check_out"),
+            "remarks": row.get("reason", ""),
+            "changed_by": name_of(row.get("approved_by")),
+            "changed_at": row.get("approved_at") or row.get("created_at"),
+        }
+        for row in rows
+    ]}
+
+
+@router.get("/status-overrides")
+def status_override_history(employee_id: str | None = None, admin: dict = Depends(require_admin)) -> dict:
+    """Every manual status change, newest first, with who made it."""
+    rows = service().repository.status_overrides(employee_id)
+    name_of = _name_lookup()
 
     return {"items": [
         {

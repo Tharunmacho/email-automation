@@ -104,4 +104,47 @@ def retrieve(repository: Any, candidate_ids: Optional[Iterable[str]] = None) -> 
         if len(page) < PAGE_SIZE:
             break
         skip += PAGE_SIZE
+    attach_identity_facts(rows)
     return rows
+
+
+#: What is read off an identity record: the date of birth, the sex, and how far
+#: to trust the read — never the document number, name or address.
+_PASSPORT_FACTS = {"_id": 0, "candidate_id": 1, "date_of_birth": 1, "sex": 1,
+                   "mrz_source": 1, "check_digits_valid": 1}
+_AADHAAR_FACTS = {"_id": 0, "candidate_id": 1, "date_of_birth": 1, "year_of_birth": 1, "gender": 1}
+
+
+def attach_identity_facts(rows: List[Dict[str, Any]]) -> None:
+    """Put each candidate's passport and Aadhaar birth date and sex on their row.
+
+    Orders state an age band, and some a gender ("Staff Nurse (Male)"); a
+    candidate profile carries neither, the passport and Aadhaar VeriIS read
+    do. Without this every order with an age limit sent every plausible
+    candidate to manual review. One query per collection for the whole pool.
+    A failure here costs those two checks, never the ranking.
+    """
+    from app.config import settings
+    from app.db import mongo
+    from app.matching.evidence import IDENTITY_KEY
+
+    by_id = {str(row.get("id")): row for row in rows if row.get("id")}
+    if not by_id:
+        return
+    try:
+        db = mongo.get_db()
+        ids = list(by_id)
+        for kind, collection, projection in (
+            ("passport", db[settings.mongo_passport_collection], _PASSPORT_FACTS),
+            ("aadhaar", db[settings.mongo_aadhaar_collection], _AADHAAR_FACTS),
+        ):
+            for start in range(0, len(ids), PAGE_SIZE):
+                query = {"candidate_id": {"$in": ids[start:start + PAGE_SIZE]}}
+                for record in collection.find(query, projection):
+                    row = by_id.get(str(record.pop("candidate_id", "")))
+                    if row is not None:
+                        row.setdefault(IDENTITY_KEY, []).append({"kind": kind, **record})
+    except Exception as exc:  # noqa: BLE001 - the age check is optional; the ranking is not
+        from app.logging_config import get_logger
+
+        get_logger(__name__).warning("Matching could not read identity facts: %s", exc)

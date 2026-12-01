@@ -19174,7 +19174,7 @@ a.um-phone:hover {
 .attendance-tab-panel { display: flex; flex-direction: column; gap: 1rem; min-width: 0; }
 .attendance-request-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(240px, 320px); align-items: start; gap: 1rem; }
 .attendance-request-layout .ds-panel-head .scope-switch { align-self: flex-start; }
-.attendance-form-actions { display: flex; grid-column: 1 / -1; justify-content: flex-end; padding-top: .8rem; border-top: 1px solid var(--border-main); }
+.attendance-form-actions { display: flex; grid-column: 1 / -1; justify-content: flex-end; flex-wrap: wrap; gap: .5rem; padding-top: .8rem; border-top: 1px solid var(--border-main); }
 .attendance-form-actions .ds-primary-btn { display: inline-flex; align-items: center; gap: .45rem; }
 .attendance-form input, .attendance-form select { min-width: 0; }
 .attendance-rules ul { display: flex; flex-direction: column; gap: .85rem; margin: 1rem 0 0; padding: 0; list-style: none; }

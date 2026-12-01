@@ -12,6 +12,7 @@ and the functions below return None rather than guess.
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import date, datetime
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
@@ -214,6 +215,119 @@ def documents(row: Dict[str, Any]) -> Dict[str, Any]:
 
 
 # --------------------------------------------------------------------------- #
+#  Age and gender, from the identity documents VeriIS read
+# --------------------------------------------------------------------------- #
+#: Where `pool.retrieve` puts what it read off the candidate's passport and
+#: Aadhaar records. Never the documents themselves: just the date of birth, the
+#: sex printed on them, which document each came from, and whether the read
+#: was checked.
+IDENTITY_KEY = "identity_facts"
+
+
+@dataclass(frozen=True)
+class AgeReading:
+    """How old the candidate is, as their documents say.
+
+    `low` and `high` are the same for a full date of birth and a year apart for
+    a year alone. `trusted` is False for a read nothing checked — a passport
+    read off the printed page has no check digits to fail — and `conflict` is
+    True when two checked documents disagree. Neither is ever enough to rule a
+    candidate out; both go to a person.
+    """
+
+    low: int
+    high: int
+    source: str
+    trusted: bool
+    conflict: bool = False
+
+    @property
+    def label(self) -> str:
+        return str(self.low) if self.low == self.high else f"{self.low}–{self.high}"
+
+
+def _age_on(born: date, today: date) -> int:
+    return today.year - born.year - ((today.month, today.day) < (born.month, born.day))
+
+
+def age_reading(row: Dict[str, Any], today: Optional[date] = None) -> Optional[AgeReading]:
+    """The candidate's age from their passport, Aadhaar or profile, or None.
+
+    A passport's machine-readable zone whose check digits did not fail, and an
+    Aadhaar date, are trusted. A passport read off the printed page is not: it
+    is shown, but it cannot rule anybody in or out on its own.
+    """
+    today = today or date.today()
+    readings: List[Tuple[int, int, str, bool]] = []
+    for record in row.get(IDENTITY_KEY) or []:
+        if not isinstance(record, dict):
+            continue
+        kind = record.get("kind")
+        born = _parse_date(record.get("date_of_birth"))
+        if born and (born.year < 1900 or born > today):
+            born = None
+        if kind == "passport":
+            trusted = record.get("mrz_source") != "visual" and record.get("check_digits_valid") is not False
+            if born:
+                age = _age_on(born, today)
+                readings.append((age, age, "passport" if trusted else "passport (unchecked read)", trusted))
+        elif kind == "aadhaar":
+            if born:
+                age = _age_on(born, today)
+                readings.append((age, age, "Aadhaar", True))
+            else:
+                try:
+                    year = int(str(record.get("year_of_birth") or "").strip()[:4])
+                except ValueError:
+                    year = 0
+                if 1900 < year <= today.year:
+                    readings.append((today.year - year - 1, today.year - year, "Aadhaar year of birth", True))
+    born = _parse_date(profile_of(row).get("date_of_birth"))
+    if born and 1900 < born.year and born <= today:
+        age = _age_on(born, today)
+        readings.append((age, age, "profile", True))
+    if not readings:
+        return None
+    trusted = [reading for reading in readings if reading[3]]
+    if not trusted:
+        low, high, source, _ = readings[0]
+        return AgeReading(low, high, source, trusted=False)
+    low = max(reading[0] for reading in trusted)
+    high = min(reading[1] for reading in trusted)
+    sources = ", ".join(dict.fromkeys(reading[2] for reading in trusted))
+    if low > high:
+        # Two checked documents that cannot both be right.
+        return AgeReading(min(r[0] for r in trusted), max(r[1] for r in trusted), sources,
+                          trusted=True, conflict=True)
+    return AgeReading(low, high, sources, trusted=True)
+
+
+_SEX = {"m": "male", "male": "male", "f": "female", "female": "female"}
+
+
+def gender_reading(row: Dict[str, Any]) -> Tuple[Optional[str], str]:
+    """("male" | "female" | None, the documents it came from).
+
+    None when nothing says, and when the documents disagree — a misread letter
+    on one of them is likelier than a person with two.
+    """
+    found: Dict[str, List[str]] = {}
+    for record in row.get(IDENTITY_KEY) or []:
+        if not isinstance(record, dict):
+            continue
+        value = _SEX.get(_text(record.get("sex") or record.get("gender")).lower())
+        if value:
+            found.setdefault(value, []).append("passport" if record.get("kind") == "passport" else "Aadhaar")
+    value = _SEX.get(_text(profile_of(row).get("gender")).lower())
+    if value:
+        found.setdefault(value, []).append("profile")
+    if len(found) != 1:
+        return None, "documents disagree" if found else ""
+    (value, sources), = found.items()
+    return value, ", ".join(dict.fromkeys(sources))
+
+
+# --------------------------------------------------------------------------- #
 #  Quoting the record
 # --------------------------------------------------------------------------- #
 def excerpt_for(row: Dict[str, Any], terms: Iterable[str], limit: int = 180) -> Optional[Dict[str, str]]:
@@ -242,6 +356,8 @@ def excerpt_for(row: Dict[str, Any], terms: Iterable[str], limit: int = 180) -> 
         value = _text(profile.get(field_name))
         if value:
             lines.append((f"profile.{field_name}", value))
+    for index, item in enumerate(education(profile)):
+        lines.append((f"profile.education[{index}]", item))
     summary = _clip(profile.get("resume_summary"), _SUMMARY_LIMIT)
     if summary:
         lines.extend(("profile.resume_summary", sentence.strip())

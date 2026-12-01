@@ -325,6 +325,50 @@ def calculate_day(
     )
 
 
+#: Corrected statuses that count the whole duty as done.
+_PAID_CORRECTIONS = frozenset({
+    AttendanceStatus.PRESENT,
+    AttendanceStatus.WORK_FROM_HOME,
+    AttendanceStatus.OFFICIAL_DUTY,
+})
+
+
+def settled_day(
+    day: date,
+    punches: Iterable[Mapping],
+    status: AttendanceStatus,
+    *,
+    shift: Shift | None = None,
+    policy: AttendancePolicy | None = None,
+) -> dict:
+    """A day whose result a finance manager or Super Admin decided outright.
+
+    Present, work from home and official duty cover the whole duty, so nothing
+    is unpaid; absent charges all of it. The punches only supply the check-in
+    and check-out shown with the day, never a deduction — a correction to
+    Present is how a manager says the day is paid in full. Before this existed
+    a status override changed the label alone, and payroll, which sums
+    `unpaid_minutes`, still deducted the day.
+    """
+    policy = policy or AttendancePolicy()
+    shift = shift or Shift()
+    start, end = shift_bounds(day, shift, policy.timezone_name)
+    required = required_shift_minutes(shift, policy, day)
+    ordered = sorted(((as_utc(p["occurred_at"]), p["action"]) for p in punches), key=lambda item: item[0])
+    check_ins = [ts for ts, action in ordered if action == "check_in"]
+    check_outs = [ts for ts, action in ordered if action == "check_out"]
+    paid = status in _PAID_CORRECTIONS
+    return _result(
+        day, status, start, end,
+        check_in=check_ins[0] if check_ins else None,
+        check_out=check_outs[-1] if check_outs else None,
+        required_shift_minutes=required,
+        actual_covered_minutes=required if paid else 0,
+        uncovered_minutes=0,
+        unpaid_minutes=0 if paid else required,
+    )
+
+
 def calculate_month(days: Iterable[dict], policy: AttendancePolicy | None = None) -> list[dict]:
     """Allocate the month's paid-permission and grace balances chronologically.
 

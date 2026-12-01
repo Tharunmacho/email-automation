@@ -109,12 +109,13 @@ def test_it_ranks_by_category_then_score_with_nothing_to_run(api):
     items = results(api)["items"]
     order = [item["candidate_id"] for item in items]
     assert order[0] == "exact"
-    assert order[-1] == "short"  # ineligible sorts last, whatever its score
+    # A different trade sorts last of all; ineligible, whatever its score, just above it.
+    assert order[-2:] == ["short", "cook"]
     rows = by_id({"items": items})
     assert rows["exact"]["category"] == "strong_match"
     assert rows["exact"]["eligibility"] == "met"
     assert rows["exact"]["matched_skills"] == ["TIG Welding"]
-    assert rows["cook"]["category"] == "low_match"
+    assert rows["cook"]["category"] == "not_a_fit"
 
 
 def test_the_same_trade_in_other_words_is_matched(api):

@@ -26,6 +26,12 @@ puts a plausible candidate — a good score, or a title that fits — in
 `manual_review`. So does a record too thin to score skills on when the title
 fits: the WhatsApp intake often leaves only a job title and a band.
 
+**A different trade is not a weak match.** When the order names a trade and
+the record shows the candidate is in another one — a tailor or a chef against a
+nurse order — the candidate is `not_a_fit`, sorted below everyone else, however
+the other components add up and whatever is unverified. Before this, a nursing
+word anywhere in a tailor's record put her in manual review for a nurse order.
+
 Weights and thresholds are starting defaults, not validated against hiring
 outcomes. `python -m app.matching.evaluation` measures them against recruiter
 decisions; a job order can override them (`matchingWeights` /
@@ -38,14 +44,14 @@ import json
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-SCORING_VERSION = "match-2"
+SCORING_VERSION = "match-3"
 
 DEFAULT_WEIGHTS: Dict[str, float] = {
-    "role": 0.30,            # the job title, or the trade it belongs to
-    "skills": 0.30,          # the order's skills, found on the record
+    "role": 0.30,            # works in the order's trade, studied it, or wants it
+    "skills": 0.25,          # the order's skills, found on the record
     "experience": 0.15,      # years against the order's minimum
-    "relevance": 0.10,       # how much of the order the whole CV covers (BM25)
-    "qualifications": 0.10,  # licences and certifications the order names
+    "qualifications": 0.15,  # degrees, licences and certifications the order names
+    "relevance": 0.05,       # how much of the order the whole CV covers (BM25)
     "destination": 0.05,     # willing to work where the job is
     "documents": 0.05,       # passport and paperwork readiness
 }
@@ -57,6 +63,11 @@ DEFAULT_THRESHOLDS: Dict[str, float] = {
     #: an unanswered mandatory item, or a thin record, is a reason to phone
     #: them rather than to rank them low.
     "review_role": 0.75,
+    #: The least role reading a strong match needs: doing the job now, being
+    #: qualified for it, or its skills on record. A high score built on
+    #: everything else — the job they asked for, a related trade, a welding
+    #: apprenticeship ten years ago — is a potential match at most.
+    "strong_role": 0.75,
 }
 
 STRONG = "strong_match"
@@ -64,10 +75,12 @@ POTENTIAL = "potential_match"
 REVIEW = "manual_review"
 LOW = "low_match"
 INELIGIBLE = "ineligible"
+NOT_A_FIT = "not_a_fit"
 
 #: How the shortlist sorts. Category first, always: this ordering is the
-#: mechanism that stops a score from overriding a failed requirement.
-CATEGORY_RANK = {STRONG: 0, POTENTIAL: 1, REVIEW: 2, LOW: 3, INELIGIBLE: 4}
+#: mechanism that stops a score from overriding a failed requirement — and a
+#: different trade from surfacing above people who are in this one.
+CATEGORY_RANK = {STRONG: 0, POTENTIAL: 1, REVIEW: 2, LOW: 3, INELIGIBLE: 4, NOT_A_FIT: 5}
 
 CATEGORY_LABELS = {
     STRONG: "Strong match",
@@ -75,6 +88,7 @@ CATEGORY_LABELS = {
     REVIEW: "Manual review required",
     LOW: "Low match",
     INELIGIBLE: "Ineligible — mandatory requirement not met",
+    NOT_A_FIT: "Different trade — not a match for this order",
 }
 
 SATISFIED, NOT_SATISFIED, UNKNOWN = "satisfied", "not_satisfied", "unknown"
@@ -184,8 +198,13 @@ def combine(
     sparse: bool,
     config: Optional[ScoringConfig] = None,
     reasons: Optional[List[str]] = None,
+    not_a_fit: str = "",
 ) -> Outcome:
-    """Weighted score, then the category rules in the module docstring."""
+    """Weighted score, then the category rules in the module docstring.
+
+    `not_a_fit` is the matcher's reason the candidate is in a different trade
+    from the order's; when it is set, nothing else decides the category.
+    """
     config = config or ScoringConfig()
     thresholds = config.thresholds
     applicable = [c for c in components if c.value is not None and c.weight > 0]
@@ -197,7 +216,10 @@ def combine(
     unverified = [v.label for v in verdicts if v.status == UNKNOWN]
     plausible = value >= thresholds["potential"] or role >= thresholds["review_role"]
 
-    if failed:
+    if not_a_fit:
+        category = NOT_A_FIT
+        reasons.insert(0, not_a_fit)
+    elif failed:
         category = INELIGIBLE
         reasons.insert(0, "Mandatory requirement not met: " + "; ".join(failed))
     elif unverified and plausible:
@@ -206,7 +228,7 @@ def combine(
     elif sparse and role >= thresholds["review_role"]:
         category = REVIEW
         reasons.insert(0, "The title fits but the record is too thin to check skills — worth a call")
-    elif value >= thresholds["strong"]:
+    elif value >= thresholds["strong"] and role >= thresholds["strong_role"]:
         category = STRONG
     elif value >= thresholds["potential"]:
         category = POTENTIAL

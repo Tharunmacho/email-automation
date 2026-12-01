@@ -57,7 +57,8 @@ def evaluate_order(ranked: List[Tuple[str, str, float]], reviews: Dict[str, Dict
     relevant = {cid for cid, status in labelled.items() if status == "shortlisted"}
     rejected = {cid for cid, status in labelled.items() if status == "rejected"}
     order = [cid for cid, _category, _score in sorted(scored, key=lambda item: scoring.rank_key(item[1], item[2]))]
-    passed_gate = {cid for cid, category, _score in scored if category != scoring.INELIGIBLE}
+    passed_gate = {cid for cid, category, _score in scored
+                   if category not in (scoring.INELIGIBLE, scoring.NOT_A_FIT)}
     return {
         "labelled": len(scored),
         "relevant": len(relevant),

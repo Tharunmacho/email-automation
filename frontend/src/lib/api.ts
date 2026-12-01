@@ -446,6 +446,16 @@ export interface AttendanceDay {
   permission_occasions_used?: number;
   permission_warning?: boolean;
   permission_exhausted?: boolean;
+  /** Set when a manager changed the day by hand. */
+  status_overridden?: boolean;
+  /** The finance manager's (or Super Admin's) edit that decided this day, if any. */
+  correction?: {
+    id: string;
+    status: string;
+    remarks: string;
+    corrected_by: string;
+    corrected_at: string;
+  } | null;
 }
 
 export interface AttendanceMonth {
@@ -1126,6 +1136,52 @@ export interface StatusOverrideRecord {
 export function fetchStatusOverrides(employeeId?: string): Promise<{ items: StatusOverrideRecord[] }> {
   const query = employeeId ? `?employee_id=${encodeURIComponent(employeeId)}` : "";
   return request(`/attendance/status-overrides${query}`, { cache: "no-store" });
+}
+
+/**
+ * What a finance manager's edit sets a day to. Present, work from home and
+ * official duty pay the full day; absent deducts it; `calculated` works the
+ * day out from the check-in and check-out, so late or early time still counts.
+ */
+export type AttendanceCorrectionStatus = "P" | "WFH" | "OD" | "A" | "calculated";
+
+/** A finance manager's (or Super Admin's) edit of one employee's day. Times are HH:mm office time. */
+export function correctAttendance(payload: {
+  employee_id: string;
+  attendance_date: string;
+  status: AttendanceCorrectionStatus;
+  check_in?: string | null;
+  check_out?: string | null;
+  remarks: string;
+}): Promise<{ status: string; attendance: AttendanceDay }> {
+  return request("/attendance/corrections", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+}
+
+/** One manual change to attendance: a correction or an older label-only status override. */
+export interface AttendanceChangeRecord {
+  id: string;
+  kind: "correction" | "status_override";
+  employee_id: string;
+  employee_name: string;
+  attendance_date: string;
+  status: string | null;
+  previous_status: string | null;
+  check_in: string | null;
+  check_out: string | null;
+  previous_check_in: string | null;
+  previous_check_out: string | null;
+  remarks: string;
+  changed_by: string;
+  changed_at: string | null;
+}
+
+export function fetchAttendanceChanges(employeeId?: string): Promise<{ items: AttendanceChangeRecord[] }> {
+  const query = employeeId ? `?employee_id=${encodeURIComponent(employeeId)}` : "";
+  return request(`/attendance/corrections${query}`, { cache: "no-store" });
 }
 
 /** Fetch the separately stored Aadhaar and passport records for one candidate. */

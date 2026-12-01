@@ -87,6 +87,13 @@ class AttendanceRepository:
             row = collection.find_one({"employee_id": employee_id}, sort=[(field, ASCENDING)])
             if row and row.get(field):
                 candidates.append(str(row[field]))
+        # A day a finance manager corrected is attendance on record too, even
+        # for somebody who never punched: marking them present must show.
+        row = self.adjustments.find_one(
+            {"employee_id": employee_id, "kind": "correction"}, sort=[("attendance_date", ASCENDING)],
+        )
+        if row and row.get("attendance_date"):
+            candidates.append(str(row["attendance_date"]))
         return date.fromisoformat(min(candidates)) if candidates else None
 
     def effective_punches_for_day(self, employee_id: str, day: date) -> list[dict]:
@@ -116,6 +123,17 @@ class AttendanceRepository:
         query: dict = {"kind": "status_override", "approved": True}
         if employee_id:
             query["employee_id"] = employee_id
+        rows = self.adjustments.find(query).sort("created_at", DESCENDING).limit(limit)
+        return [_public(row) for row in rows]
+
+    def manual_changes(self, employee_ids: Sequence[str] | None = None, limit: int = 200) -> list[dict]:
+        """Corrections and status overrides, newest first: the attendance change log.
+
+        ``None`` means everybody; otherwise only these employees.
+        """
+        query: dict = {"kind": {"$in": ["correction", "status_override"]}, "approved": True}
+        if employee_ids is not None:
+            query["employee_id"] = {"$in": list(employee_ids)}
         rows = self.adjustments.find(query).sort("created_at", DESCENDING).limit(limit)
         return [_public(row) for row in rows]
 

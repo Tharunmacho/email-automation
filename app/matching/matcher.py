@@ -4,10 +4,14 @@ No model and no network call. Every candidate not yet submitted is scored
 against the order on seven components, and every number traces back to a line
 of the record:
 
-    role            the order's trade in the candidate's titles (1.0), in their
-                    skills or history (0.75), a related trade (0.6 / 0.4), or —
-                    for a role the trade table does not know — the role's words,
-                    weighted by how rare they are in the pool
+    role            the order's trade, weighed by where the record says it:
+                    their current job (1.0), a qualification (0.85), skills or
+                    duties (0.75), an earlier job (0.7), the job they asked for
+                    (0.5); a related trade for less; or — for a role the trade
+                    table does not know — the role's words, weighted by how
+                    rare they are in the pool. A current job in a different
+                    trade caps the rest, and a record that shows no sign of the
+                    order's trade is `not_a_fit` (see `_role`)
     skills          each of the order's skills: all its words on record (1.0,
                     synonyms and typos included), half of them or its trade
                     (0.5), nothing (0)
@@ -15,13 +19,16 @@ of the record:
                     unknown, and years in an unrelated trade do not count
     relevance       BM25 — the search-engine ranking function — of the order's
                     words over the whole record, as a 0-1 coverage
-    qualifications  licences and certifications the order names
+    qualifications  degrees the order names in its remarks or skills (any one
+                    of them), and the licences and certifications it requires
     destination     the job's country among the candidate's preferences; a
                     preference for a group ("Europe", "GCC countries", "Gulf")
                     covers every country in it (`app.destination_groups`)
     documents       passport on file, valid, nothing outstanding
 
-then `scoring.combine` applies the mandatory gate and the category rules.
+then `scoring.combine` applies the mandatory gate and the category rules. The
+mandatory checks include the order's age band and a gender its title states,
+answered from the passport and Aadhaar VeriIS read (`pool.attach_identity_facts`).
 
 Why this rather than a language model: it is free, it ranks thousands of
 candidates in well under a second, and it can be wrong only in ways a
@@ -98,19 +105,43 @@ def _covered(values: List[str]) -> FrozenSet[str]:
 # --------------------------------------------------------------------------- #
 #  The pool, indexed
 # --------------------------------------------------------------------------- #
+#: The kinds of evidence a record holds about someone's trade, strongest first.
+#: They are read apart because they say different things: a tailor whose
+#: course was "Diploma in nursing, tailoring and embroidery" works as a tailor;
+#: a chef who typed "Bsc nursing" as the job he wants does not become a nurse;
+#: a driver who spent a year as a welder's apprentice a decade ago is a driver.
+WORK, PAST_WORK, QUALIFICATION, OTHER, PREFERENCE = "work", "past_work", "qualification", "other", "preference"
+KINDS = (WORK, PAST_WORK, QUALIFICATION, OTHER, PREFERENCE)
+
+
+@dataclass
+class Source:
+    """One kind of evidence, tokenised: its words and the trades it names."""
+
+    terms: Set[str]
+    trades: FrozenSet[str]
+
+    @classmethod
+    def of(cls, parts: List[str]) -> "Source":
+        normalised = vocabulary.normalise(" . ".join(part for part in parts if part))
+        return cls(set(vocabulary.terms_of_normalised(normalised)), vocabulary.trades_in_normalised(normalised))
+
+
 @dataclass
 class CandidateDoc:
     """One candidate, read once per index build."""
 
     id: str
     row: Dict[str, Any]
-    title_terms: Set[str]
+    #: Each of `KINDS`, as its own `Source`.
+    sources: Dict[str, Source]
     body_counts: Counter
     body_len: int
     qual_terms: Set[str]
-    title_trades: FrozenSet[str]
     body_trades: FrozenSet[str]
-    has_titles: bool
+    #: Qualifications named anywhere on the record (`vocabulary.QUALIFICATIONS`).
+    qualifications: FrozenSet[str]
+    has_education: bool
     sparse: bool
     experience: Optional[Tuple[float, float, str]]
     destinations: List[str]
@@ -118,35 +149,82 @@ class CandidateDoc:
     destination_names: List[str] = field(default_factory=list)
     #: Every country the preferences take in, groups opened up (`_covered`).
     destination_cover: FrozenSet[str] = frozenset()
+    #: How old the passport and Aadhaar say they are (`evidence.age_reading`).
+    age: Optional[evidence.AgeReading] = None
+    #: The sex they state, and which documents say so (`evidence.gender_reading`).
+    gender: Optional[str] = None
+    gender_source: str = ""
 
     @property
     def body_terms(self) -> Set[str]:
         return set(self.body_counts)
 
+    @property
+    def has_role_text(self) -> bool:
+        return any(source.terms for source in self.sources.values())
 
-def _candidate_text(row: Dict[str, Any]) -> Tuple[str, str, str, bool]:
-    """(titles, everything, qualifications, has any skills/history/summary)."""
+
+def _recency(position: int, role: Dict[str, str]) -> Tuple[int, int]:
+    """Sort key for "most recent": ongoing first, then the latest year named, then CV order."""
+    end = " ".join(role.get(key, "") for key in ("end", "duration"))
+    if evidence._ONGOING.search(end):
+        return 9999, -position
+    years = evidence._YEAR.findall(role.get("end", "")) or evidence._YEAR.findall(role.get("start", ""))
+    return (max(int(year) for year in years) if years else -1), -position
+
+
+def _current_and_past(profile: Dict[str, Any], roles: List[Dict[str, str]]) -> Tuple[List[str], List[str]]:
+    """(the job they hold now, the jobs they held before), as designations.
+
+    Now is the designation the CV reader found, plus the most recent role when
+    the history says which that is (by "Present" or by its dates), or the
+    first one listed when there is no designation to go on.
+    """
+    current = str(profile.get("current_designation") or "")
+    dated = any(_recency(i, role)[0] >= 0 for i, role in enumerate(roles))
+    latest = None
+    if roles and (dated or not current.strip()):
+        latest = max(enumerate(roles), key=lambda item: _recency(*item))[0]
+    now = [current] + ([roles[latest].get("designation", "")] if latest is not None else [])
+    before = [role.get("designation", "") for i, role in enumerate(roles) if i != latest]
+    return now, before
+
+
+def _candidate_text(row: Dict[str, Any]) -> Tuple[Dict[str, List[str]], bool]:
+    """The record's text by kind of evidence, and whether it has any skills, history or summary."""
     profile = evidence.profile_of(row)
-    titles = [str(profile.get(key) or "") for key in (
-        "current_designation", "job_title", "job_preference", "job_category", "course_or_trade")]
     roles = evidence.roles(profile)
-    titles += [role.get("designation", "") for role in roles]
     skills = (evidence.strings(profile.get("skills")) + evidence.strings(profile.get("technical_skills"))
               + evidence.strings(profile.get("trade_skills")))
-    quals = (evidence.strings(profile.get("certifications"))
-             + [" ".join(licence.get(key, "") for key in ("name", "issuer")) for licence in evidence.licences(profile)]
-             + evidence.education(profile))
     summary = str(profile.get("resume_summary") or "")
-    descriptions = [role.get("description", "") for role in roles]
-    title_text = " . ".join(t for t in titles if t)
-    body = " . ".join(part for part in [title_text, *skills, *quals, summary, *descriptions] if part)
-    return title_text, body, " . ".join(quals), bool(skills or roles or summary.strip())
+    now, before = _current_and_past(profile, roles)
+    parts = {
+        # What they do: the designation the CV reader found, and the latest job.
+        WORK: now,
+        # What they did before.
+        PAST_WORK: before,
+        # What they studied and hold.
+        QUALIFICATION: ([str(profile.get("course_or_trade") or "")]
+                        + evidence.strings(profile.get("certifications"))
+                        + [" ".join(licence.get(key, "") for key in ("name", "issuer"))
+                           for licence in evidence.licences(profile)]
+                        + evidence.education(profile)),
+        # What the CV says around those: skills, languages, duties, summary.
+        OTHER: skills + evidence.strings(profile.get("languages")) + [summary]
+               + [role.get("description", "") for role in roles],
+        # What they asked for: the job they picked or typed into the bot.
+        PREFERENCE: [str(profile.get(key) or "") for key in ("job_title", "job_preference", "job_category")],
+    }
+    return parts, bool(skills or roles or summary.strip())
 
 
 def _doc(row: Dict[str, Any]) -> CandidateDoc:
-    title_text, body_text, qual_text, has_content = _candidate_text(row)
-    title_norm = vocabulary.normalise(title_text)
-    body_norm = vocabulary.normalise(body_text)
+    parts, has_content = _candidate_text(row)
+    # The evidence: everything but the job they asked for. A wish is read by the
+    # role (and counted as a wish); it never evidences a skill, a qualification
+    # or a licence — "Bsc nursing" typed as the job wanted is not a degree.
+    body_norm = vocabulary.normalise(" . ".join(part for kind in KINDS if kind != PREFERENCE
+                                                 for part in parts[kind] if part))
     body_terms = vocabulary.terms_of_normalised(body_norm)
     profile = evidence.profile_of(row)
     destination_names: List[str] = []
@@ -155,21 +233,26 @@ def _doc(row: Dict[str, Any]) -> CandidateDoc:
         if name and _country(name) not in {_country(seen) for seen in destination_names}:
             destination_names.append(name)
     destinations = [_country(name) for name in destination_names]
+    sources = {kind: Source.of(text) for kind, text in parts.items()}
+    gender, gender_source = evidence.gender_reading(row)
     return CandidateDoc(
         id=str(row.get("id")),
         row=row,
-        title_terms=set(vocabulary.terms_of_normalised(title_norm)),
+        sources=sources,
         body_counts=Counter(body_terms),
         body_len=len(body_terms),
-        qual_terms=set(vocabulary.terms(qual_text)),
-        title_trades=vocabulary.trades_in_normalised(title_norm),
+        qual_terms=sources[QUALIFICATION].terms,
         body_trades=vocabulary.trades_in_normalised(body_norm),
-        has_titles=bool(title_text.strip()),
+        qualifications=vocabulary.qualifications_in_normalised(body_norm),
+        has_education=bool(sources[QUALIFICATION].terms),
         sparse=not has_content,
         experience=evidence.experience_range(row),
         destinations=destinations,
         destination_names=destination_names,
         destination_cover=_covered(destination_names),
+        age=evidence.age_reading(row),
+        gender=gender,
+        gender_source=gender_source,
     )
 
 
@@ -249,10 +332,20 @@ class Skill:
 class Query:
     spec: MatchSpec
     role_terms: Tuple[str, ...]
+    #: The trade the order is for. A specific one when the order names one
+    #: ("Kitchen - Helper" is a kitchen job), else the generic one it names.
     role_trades: FrozenSet[str]
     related_trades: FrozenSet[str]
     skills: Tuple[Skill, ...]
     weighted_terms: Dict[str, float]
+    #: Generic trades the order names beside a specific one ("helper" in
+    #: "Kitchen - Helper"): somebody who has done that is worth something.
+    generic_trades: FrozenSet[str] = frozenset()
+
+    @property
+    def is_trade_order(self) -> bool:
+        """Whether the order names a specific trade, so a different one rules a candidate out."""
+        return bool(self.role_trades - vocabulary.GENERIC)
 
 
 def _unique(items: List[str]) -> Tuple[str, ...]:
@@ -261,7 +354,9 @@ def _unique(items: List[str]) -> Tuple[str, ...]:
 
 def build_query(spec: MatchSpec) -> Query:
     role_text = " ".join(term for term in (spec.designation, spec.title) if term)
-    role_trades = vocabulary.trades_in(role_text)
+    named = vocabulary.trades_in(role_text)
+    specific = named - vocabulary.GENERIC
+    role_trades = specific or named
     skills = tuple(
         Skill(label=skill, terms=_unique(vocabulary.terms(skill)), trades=vocabulary.trades_in(skill))
         for skill in spec.required_skills if vocabulary.terms(skill)
@@ -282,6 +377,7 @@ def build_query(spec: MatchSpec) -> Query:
         related_trades=vocabulary.related_to(role_trades),
         skills=skills,
         weighted_terms=weighted,
+        generic_trades=(named & vocabulary.GENERIC) if specific else frozenset(),
     )
 
 
@@ -307,28 +403,124 @@ def _idf_share(index: PoolIndex, wanted: Tuple[str, ...], present: Set[str]) -> 
     return (matched / total if total else 0.0), hits
 
 
-def _role(query: Query, doc: CandidateDoc, index: PoolIndex) -> Tuple[float, bool, str]:
-    if not doc.has_titles and not doc.body_counts:
-        return 0.0, True, "No job title or work history on record"
-    options: List[Tuple[float, str]] = [(0.0, "Nothing on record matches the role")]
-    wanted = query.role_trades
-    if wanted & doc.title_trades:
-        options.append((1.0, f"Job title is {vocabulary.labels(wanted & doc.title_trades)}"))
-    elif wanted & doc.body_trades:
-        options.append((0.75, f"{vocabulary.labels(wanted & doc.body_trades)} work appears in skills or history"))
-    if query.related_trades & doc.title_trades:
-        options.append((0.6, f"Related trade: {vocabulary.labels(query.related_trades & doc.title_trades)}"))
-    elif query.related_trades & doc.body_trades:
-        options.append((0.4, f"Related trade in skills or history: "
-                             f"{vocabulary.labels(query.related_trades & doc.body_trades)}"))
-    share, hits = _idf_share(index, query.role_terms, doc.title_terms)
-    if share:
-        options.append((0.9 * share, f"Job title shares: {', '.join(hits)}"))
-    share, hits = _idf_share(index, query.role_terms, doc.body_terms)
-    if share:
-        options.append((0.5 * share, f"Role words in the record: {', '.join(hits)}"))
-    value, detail = max(options, key=lambda option: option[0])
-    return value, False, detail
+#: What each kind of evidence is worth when it names the order's trade — doing
+#: the job, then being trained for it, then mentioning it, then wanting it —
+#: and when it names a related trade.
+_TRADE_CREDIT = {WORK: 1.0, PAST_WORK: 0.7, QUALIFICATION: 0.85, OTHER: 0.75, PREFERENCE: 0.5}
+_RELATED_CREDIT = {WORK: 0.6, PAST_WORK: 0.5, QUALIFICATION: 0.45, OTHER: 0.35, PREFERENCE: 0.35}
+#: For a role the trade table does not know: the same ladder, applied to the
+#: share of the role's words (weighted by rarity) each kind of evidence holds.
+_WORD_CREDIT = {WORK: 0.9, PAST_WORK: 0.65, QUALIFICATION: 0.7, OTHER: 0.5, PREFERENCE: 0.45}
+#: General help ("helper") for an order that is help in a named trade.
+_GENERIC_CREDIT = 0.5
+#: The most a mention outside the work history is worth when the work history
+#: shows a different, unrelated trade.
+_CONTRADICTED_CAP = 0.3
+#: The most a qualification is worth then, when the job they asked for agrees
+#: with it: trained for this trade, working in another, wanting to come back.
+_RETURNING_CAP = 0.7
+#: Below this a candidate for an order in a named trade is in a different one.
+FIT_FLOOR = 0.4
+
+_WHERE = {WORK: "their current job", PAST_WORK: "earlier jobs", QUALIFICATION: "education",
+          OTHER: "skills or duties", PREFERENCE: "the job they asked for"}
+
+
+@dataclass(frozen=True)
+class RoleReading:
+    value: float
+    unknown: bool
+    detail: str
+    #: Why the candidate is in a different trade from the order's; empty when
+    #: they are not, or when the order names no specific trade.
+    not_a_fit: str = ""
+
+
+def _trade_detail(kind: str, hit: FrozenSet[str], doc: CandidateDoc) -> str:
+    label = vocabulary.labels(hit)
+    if kind == WORK:
+        return f"Works as {label}"
+    if kind == PAST_WORK:
+        return f"Worked as {label} in an earlier job"
+    if kind == QUALIFICATION:
+        held = [key for key in doc.qualifications if vocabulary.QUALIFICATIONS[key].trade in hit]
+        return f"Qualified: {vocabulary.qualification_labels(held)}" if held else f"{label} in education"
+    if kind == OTHER:
+        return f"{label} in skills or duties"
+    return f"Asked for {label} work"
+
+
+def _role(query: Query, doc: CandidateDoc, index: PoolIndex) -> RoleReading:
+    """How far the record shows the candidate is in the order's trade.
+
+    Evidence is weighed by what it is: doing the job (`WORK`) outranks being
+    trained for it, which outranks mentioning it, which outranks asking for it.
+    And when the work history shows a different trade, a mention anywhere else
+    is capped — the tailor whose diploma also covered nursing, and the chef who
+    asked for "Bsc nursing", are not nurses.
+    """
+    if not doc.has_role_text:
+        detail = "No job title, work history or education on record"
+        return RoleReading(0.0, True, detail,
+                           not_a_fit=f"Not a match: {detail.lower()}" if query.is_trade_order else "")
+    wanted, related = query.role_trades, query.related_trades
+    options: List[Tuple[float, str, str]] = [(0.0, "Nothing on record matches the role", "")]
+    for kind in KINDS:
+        source = doc.sources[kind]
+        hit = wanted & source.trades
+        if hit:
+            options.append((_TRADE_CREDIT[kind], _trade_detail(kind, hit, doc), kind))
+        near = related & source.trades
+        if near:
+            options.append((_RELATED_CREDIT[kind], f"Related trade in {_WHERE[kind]}: {vocabulary.labels(near)}", kind))
+        generic = query.generic_trades & source.trades
+        if generic and kind in (WORK, OTHER):
+            options.append((_GENERIC_CREDIT, f"{vocabulary.labels(generic)} experience", kind))
+        share, hits = _idf_share(index, query.role_terms, source.terms)
+        if share:
+            value = _WORD_CREDIT[kind] * share
+            if query.is_trade_order:
+                # The trade table has already read these words; sharing one
+                # ("nursing" in "nursing care worker") is not being in the trade.
+                value = min(value, _RELATED_CREDIT[kind])
+            options.append((value, f"Role words in {_WHERE[kind]}: {', '.join(hits)}", kind))
+
+    work = (doc.sources[WORK].trades | doc.sources[PAST_WORK].trades) - vocabulary.GENERIC
+    elsewhere = query.is_trade_order and bool(work) and not (work & (wanted | related))
+    current = doc.sources[WORK].trades - vocabulary.GENERIC
+    moved_on = query.is_trade_order and bool(current) and not (current & (wanted | related))
+    if moved_on and not elsewhere:
+        # In the trade once — an earlier job, a course, the skills — and in a
+        # different one now: worth a call, never a strong match on paper.
+        options = [(value, detail, kind) if kind in ("", WORK) or value <= _RETURNING_CAP
+                   else (_RETURNING_CAP, f"{detail}; now works as {vocabulary.labels(current)}", kind)
+                   for value, detail, kind in options]
+    if elsewhere:
+        works_as = vocabulary.labels(work)
+        asked_for = bool(wanted & doc.sources[PREFERENCE].trades)
+        capped: List[Tuple[float, str, str]] = []
+        for value, detail, kind in options:
+            if kind in ("", WORK, PAST_WORK) or value <= _CONTRADICTED_CAP:
+                capped.append((value, detail, kind))
+            elif kind == QUALIFICATION and asked_for:
+                capped.append((min(value, _RETURNING_CAP),
+                               f"{detail}; works as {works_as}, asked for {vocabulary.labels(wanted)} work", kind))
+            else:
+                capped.append((_CONTRADICTED_CAP, f"Works as {works_as}; "
+                               f"{vocabulary.labels(wanted)} only in {_WHERE[kind]}", kind))
+        options = capped
+
+    value, detail, kind = max(options, key=lambda option: option[0])
+    not_a_fit = ""
+    if query.is_trade_order and value < FIT_FLOOR:
+        if elsewhere and kind in ("", WORK, PAST_WORK):
+            not_a_fit = f"Different trade: works as {vocabulary.labels(work)}"
+        elif value > 0:
+            not_a_fit = f"Different trade: {detail}"
+        else:
+            not_a_fit = (f"Different trade: nothing on record shows {vocabulary.labels(wanted)} work, "
+                         f"training or a related trade")
+    return RoleReading(value, False, detail, not_a_fit)
 
 
 def _skills(query: Query, doc: CandidateDoc, index: PoolIndex
@@ -401,12 +593,49 @@ def _found(index: PoolIndex, terms: Set[str], text: str) -> bool:
     return bool(wanted) and all(_has(index, terms, term) for term in wanted)
 
 
+def _accepted_qualifications(spec: MatchSpec, doc: CandidateDoc) -> Tuple[Optional[float], bool, str]:
+    """The degrees and diplomas the order names, any one of which is enough."""
+    accepted = set(spec.accepted_qualifications)
+    if not accepted:
+        return None, False, ""
+    asked = vocabulary.qualification_labels(accepted)
+    held = doc.qualifications & accepted
+    if held:
+        return 1.0, False, f"Holds {vocabulary.qualification_labels(held)}"
+    # A qualification in the same trade the order did not list: ANM against an
+    # order for B.Sc Nursing or GNM. Trained, not to the level asked for.
+    trades = {vocabulary.QUALIFICATIONS[key].trade for key in accepted} - {""}
+    near = {key for key in doc.qualifications if vocabulary.QUALIFICATIONS[key].trade in trades}
+    if near:
+        return 0.4, False, f"Holds {vocabulary.qualification_labels(near)}; the order asks for {asked}"
+    if not doc.has_education:
+        return 0.0, True, f"No education on record; the order asks for {asked}"
+    return 0.0, False, f"None of {asked} on record"
+
+
 def _qualifications(spec: MatchSpec, doc: CandidateDoc, index: PoolIndex
-                    ) -> Tuple[Optional[float], str, List[Verdict]]:
+                    ) -> Tuple[Optional[float], bool, str, List[Verdict]]:
+    """Qualifications the order names, and its mandatory licences and certifications.
+
+    The two are averaged when an order has both. Only the licences and
+    certifications are mandatory; the qualifications come from free text and
+    are scored.
+    """
+    degree, degree_unknown, degree_detail = _accepted_qualifications(spec, doc)
+    licences, licence_detail, verdicts = _licences(spec, doc, index)
+    parts = [value for value in (degree, licences) if value is not None]
+    if not parts:
+        return None, False, "The order names no qualification, licence or certification", []
+    detail = "; ".join(text for text in (degree_detail, licence_detail) if text)
+    return sum(parts) / len(parts), degree_unknown and licences is None, detail, verdicts
+
+
+def _licences(spec: MatchSpec, doc: CandidateDoc, index: PoolIndex
+              ) -> Tuple[Optional[float], str, List[Verdict]]:
     wanted = [(item, item.value) for item in spec.mandatory_requirements
               if item.key.startswith(("licence:", "certification:"))]
     if not wanted:
-        return None, "The order names no licence or certification", []
+        return None, "", []
     verdicts: List[Verdict] = []
     today = date.today()
     profile = evidence.profile_of(doc.row)
@@ -427,7 +656,47 @@ def _qualifications(spec: MatchSpec, doc: CandidateDoc, index: PoolIndex
             verdicts.append(Verdict(requirement.key, requirement.label, UNKNOWN, requirement.source,
                                     "Not on record"))
     held = sum(1 for verdict in verdicts if verdict.status == SATISFIED)
-    return held / len(verdicts), f"{held} of {len(verdicts)} on record", verdicts
+    return held / len(verdicts), f"{held} of {len(verdicts)} licences/certifications on record", verdicts
+
+
+def _age(spec: MatchSpec, doc: CandidateDoc, requirement) -> Verdict:
+    """The order's age band against the age the passport or Aadhaar gives.
+
+    Only a checked read decides. A passport read off its printed page — which
+    VeriIS does when the machine-readable zone is unusable, and which has no
+    check digits — and two documents that disagree both go to a person.
+    """
+    def verdict(status: str, detail: str) -> Verdict:
+        return Verdict(requirement.key, requirement.label, status, requirement.source, detail)
+
+    reading = doc.age
+    if reading is None:
+        return verdict(UNKNOWN, "No date of birth on record")
+    if reading.conflict:
+        return verdict(UNKNOWN, f"Documents disagree on the date of birth ({reading.source}) — verify")
+    low_ok = spec.min_age is None or reading.low >= spec.min_age
+    high_ok = spec.max_age is None or reading.high <= spec.max_age
+    outside = ((spec.min_age is not None and reading.high < spec.min_age)
+               or (spec.max_age is not None and reading.low > spec.max_age))
+    stated = f"Age {reading.label} ({reading.source})"
+    if not reading.trusted:
+        return verdict(UNKNOWN, f"{stated} — an unchecked read, verify")
+    if low_ok and high_ok:
+        return verdict(SATISFIED, stated)
+    if outside:
+        return verdict(NOT_SATISFIED, f"{stated} — outside {requirement.value}")
+    return verdict(UNKNOWN, f"{stated} — on the edge of {requirement.value}, verify")
+
+
+def _gender(doc: CandidateDoc, requirement) -> Verdict:
+    """The order's stated gender against the sex on the passport or Aadhaar."""
+    if doc.gender is None:
+        detail = ("Passport and Aadhaar disagree, verify" if doc.gender_source
+                  else "No passport or Aadhaar gender on record")
+        return Verdict(requirement.key, requirement.label, UNKNOWN, requirement.source, detail)
+    stated = f"{doc.gender.capitalize()} ({doc.gender_source})"
+    status = SATISFIED if doc.gender == requirement.value else NOT_SATISFIED
+    return Verdict(requirement.key, requirement.label, status, requirement.source, stated)
 
 
 def _other_mandatory(spec: MatchSpec, doc: CandidateDoc, index: PoolIndex) -> List[Verdict]:
@@ -442,8 +711,9 @@ def _other_mandatory(spec: MatchSpec, doc: CandidateDoc, index: PoolIndex) -> Li
             verdicts.append(Verdict(item.key, item.label, SATISFIED if ok else UNKNOWN, item.source,
                                     "On record" if ok else "Not on record"))
         elif item.key == "age-band":
-            verdicts.append(Verdict(item.key, item.label, UNKNOWN, item.source,
-                                    "No date of birth on record"))
+            verdicts.append(_age(spec, doc, item))
+        elif item.key == "gender":
+            verdicts.append(_gender(doc, item))
     return verdicts
 
 
@@ -520,31 +790,35 @@ class Match:
 def match_one(query: Query, doc: CandidateDoc, index: PoolIndex, config: scoring.ScoringConfig) -> Match:
     spec = query.spec
     weights = config.weights
-    role, role_unknown, role_detail = _role(query, doc, index)
+    role_reading = _role(query, doc, index)
+    role, role_detail = role_reading.value, role_reading.detail
     skills, skills_unknown, skills_detail, full, partial, missing = _skills(query, doc, index)
-    relevant = role >= 0.4 or (skills is not None and skills >= 0.5)
+    relevant = role >= FIT_FLOOR or (skills is not None and skills >= 0.5)
     experience, exp_unknown, exp_detail, exp_verdict = _experience(spec, doc, relevant)
     relevance, relevance_detail = _relevance(query, doc, index)
-    quals, quals_detail, qual_verdicts = _qualifications(spec, doc, index)
+    quals, quals_unknown, quals_detail, qual_verdicts = _qualifications(spec, doc, index)
     destination, dest_unknown, dest_detail = _destination(spec, doc)
     documents, band, documents_label = _documents(doc)
 
     components = [
-        Component("role", weights["role"], role, role_unknown, role_detail),
+        Component("role", weights["role"], role, role_reading.unknown, role_detail),
         Component("skills", weights["skills"], skills, skills_unknown, skills_detail),
         Component("experience", weights["experience"], experience, exp_unknown, exp_detail),
         Component("relevance", weights["relevance"], relevance, False, relevance_detail),
-        Component("qualifications", weights["qualifications"], quals, False, quals_detail),
+        Component("qualifications", weights["qualifications"], quals, quals_unknown, quals_detail),
         Component("destination", weights["destination"], destination, dest_unknown, dest_detail),
         Component("documents", weights["documents"], documents, False, documents_label),
     ]
     verdicts = ([exp_verdict] if exp_verdict else []) + qual_verdicts + _other_mandatory(spec, doc, index)
     reasons = [role_detail]
+    if quals is not None and quals_detail:
+        reasons.append(quals_detail)
     if skills is not None:
         reasons.append(skills_detail)
     if experience is not None:
         reasons.append(f"Experience: {exp_detail}")
-    outcome = scoring.combine(components, verdicts, role=role, sparse=doc.sparse, config=config, reasons=reasons)
+    outcome = scoring.combine(components, verdicts, role=role, sparse=doc.sparse, config=config, reasons=reasons,
+                              not_a_fit=role_reading.not_a_fit)
     return Match(
         candidate_id=doc.id, outcome=outcome, matched_skills=full, related_skills=partial,
         missing_skills=missing, documents={"band": band, "value": round(documents, 4), "label": documents_label},
@@ -570,6 +844,14 @@ def supporting_evidence(query: Query, match: Match) -> List[Dict[str, str]]:
         found = evidence.excerpt_for(match.row, vocabulary.raw_phrases_for(skill))
         if found:
             out.append({"requirement": skill, **found})
+    doc_qualifications = vocabulary.qualifications_in(" . ".join(
+        evidence.education(evidence.profile_of(match.row))
+        + [str(evidence.profile_of(match.row).get("course_or_trade") or "")]))
+    for key in sorted(doc_qualifications & set(spec.accepted_qualifications)):
+        qualification = vocabulary.QUALIFICATIONS[key]
+        found = evidence.excerpt_for(match.row, [qualification.label, *qualification.names])
+        if found:
+            out.append({"requirement": qualification.label, **found})
     for verdict in match.outcome.verdicts:
         if verdict.status == SATISFIED and verdict.key.startswith(("licence:", "certification:")):
             value = verdict.label.split(":", 1)[-1].strip()

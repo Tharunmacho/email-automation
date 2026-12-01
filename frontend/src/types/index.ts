@@ -1233,7 +1233,8 @@ export type JobOrderWebsiteType = "Full time" | "Contract" | "Part time" | "Remo
 //  evidence on file meets the order. It is never a probability of being hired,
 //  and the screens must not present it as one.
 // --------------------------------------------------------------------------- //
-export type MatchCategory = "strong_match" | "potential_match" | "manual_review" | "low_match" | "ineligible";
+/** `not_a_fit`: the order names a trade and the record shows a different one. Sorted last. */
+export type MatchCategory = "strong_match" | "potential_match" | "manual_review" | "low_match" | "ineligible" | "not_a_fit";
 export type MatchEligibility = "met" | "not_met" | "unverified" | "no_mandatory";
 export type MatchReviewStatus = "pending" | "shortlisted" | "rejected" | "manual_review";
 export type MatchDocumentsBand = "ready" | "partial" | "not_ready";

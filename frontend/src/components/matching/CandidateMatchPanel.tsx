@@ -49,6 +49,7 @@ const CATEGORY_TONE: Record<MatchCategory, Tone> = {
   manual_review: "warn",
   low_match: "quiet",
   ineligible: "bad",
+  not_a_fit: "quiet",
 };
 
 const CATEGORY_SHORT: Record<MatchCategory, string> = {
@@ -57,6 +58,7 @@ const CATEGORY_SHORT: Record<MatchCategory, string> = {
   manual_review: "Manual review",
   low_match: "Low match",
   ineligible: "Ineligible",
+  not_a_fit: "Different trade",
 };
 
 const ELIGIBILITY: Record<MatchEligibility, { label: string; tone: Tone }> = {
@@ -84,7 +86,7 @@ const COMPONENT_LABEL: Record<string, string> = {
   skills: "Skills",
   experience: "Experience",
   relevance: "CV relevance",
-  qualifications: "Licences & certifications",
+  qualifications: "Qualifications & licences",
   destination: "Destination",
   documents: "Documents",
 };
@@ -232,7 +234,7 @@ export default function CandidateMatchPanel({ order, onActivity, onOpenCandidate
           <StatTile tone="red" icon={CircleX} label="Ineligible" value={formatInt(counts.ineligible)}
             note="Mandatory requirement not met" />
           <StatTile tone="slate" icon={Users} label="Ranked" value={formatInt(state.pool)}
-            note="Everyone not yet submitted" />
+            note={counts.not_a_fit ? `${formatInt(counts.not_a_fit)} in a different trade` : "Everyone not yet submitted"} />
         </div>
       )}
 

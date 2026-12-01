@@ -13,6 +13,7 @@ import {
   History,
   LayoutGrid,
   LogIn,
+  Pencil,
   Percent,
   RefreshCw,
   Send,
@@ -39,6 +40,10 @@ import {
   fetchExtraOtRequests,
   fetchStatusOverrides,
   overrideAttendanceStatus,
+  correctAttendance,
+  fetchAttendanceChanges,
+  type AttendanceChangeRecord,
+  type AttendanceCorrectionStatus,
   type StatusOverrideRecord,
   requestAttendancePermission,
   requestExtraOt,
@@ -89,6 +94,24 @@ const STATUS: Record<string, string> = {
   MP: "Missing punch",
   WO: "Weekly off",
   H: "Holiday",
+};
+
+/** What the finance manager's edit can set a day to, in the order offered. */
+const CORRECTION_STATUS: Record<AttendanceCorrectionStatus, string> = {
+  P: "Present",
+  WFH: "Work from home",
+  OD: "Official duty",
+  calculated: "Work it out from check-in / check-out",
+  A: "Absent",
+};
+
+/** What each choice does to pay, said under the form. */
+const CORRECTION_NOTE: Record<AttendanceCorrectionStatus, string> = {
+  P: "Present pays the full day. The check-in and check-out are optional and kept on record.",
+  WFH: "Work from home pays the full day. The times are optional and kept on record.",
+  OD: "Official duty pays the full day. The times are optional and kept on record.",
+  calculated: "Late or early time is charged from these times, after permission and grace. A time left blank keeps the punch already recorded.",
+  A: "Absent deducts the full day.",
 };
 
 const PERMISSION_KIND: Record<AttendancePermission["kind"], string> = {
@@ -172,6 +195,27 @@ function kolkataDate(): string {
   return `${value.year}-${value.month}-${value.day}`;
 }
 
+/** An ISO time as the office wall clock, HH:mm (24-hour), or "" when there is none. */
+function clockOf(value?: string | null): string {
+  if (!value) return "";
+  return new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).format(new Date(value));
+}
+
+/** The status an edit form should start from for a day as it reads now. */
+function correctionStartFor(day?: AttendanceDay | null): AttendanceCorrectionStatus {
+  if (day?.correction?.status && day.correction.status in CORRECTION_STATUS) {
+    return day.correction.status as AttendanceCorrectionStatus;
+  }
+  if (day?.status === "WFH" || day?.status === "OD") return day.status;
+  if (day?.status === "LT" || day?.status === "EE" || day?.status === "PP") return "calculated";
+  return "P";
+}
+
 function timeOf(value?: string | null): string {
   if (!value) return "Not recorded";
   return new Intl.DateTimeFormat("en-IN", {
@@ -223,6 +267,12 @@ function statusLabel(day?: AttendanceDay | null): string {
   if (day?.status === "MP" && !day.check_in && !day.check_out) return "Awaiting attendance";
   if (day?.status === "MP" && !day.check_in && day.check_out) return "Missing check-in";
   return STATUS[day?.status || ""] || "—";
+}
+
+/** A logged change's new status, including "worked out from the times". */
+function changeLabel(status?: string | null): string {
+  if (status === "calculated") return "From check-in/out";
+  return STATUS[status ?? ""] ?? status ?? "—";
 }
 
 function statusTone(status: string): string {
@@ -314,11 +364,20 @@ export default function AttendanceScreen({ user, onToast }: Props) {
   const [markReason, setMarkReason] = useState("");
   const [logsOpen, setLogsOpen] = useState(false);
   const [overrideHistory, setOverrideHistory] = useState<StatusOverrideRecord[]>([]);
+  const [editDate, setEditDate] = useState(today);
+  const [editStatus, setEditStatus] = useState<AttendanceCorrectionStatus>("P");
+  const [editIn, setEditIn] = useState("");
+  const [editOut, setEditOut] = useState("");
+  const [editRemarks, setEditRemarks] = useState("");
+  const [changeLog, setChangeLog] = useState<AttendanceChangeRecord[]>([]);
+  const [changeLogOpen, setChangeLogOpen] = useState(false);
   const [tab, setTab] = useState("overview");
   const [requestType, setRequestType] = useState<"permission" | "ot">("permission");
 
   const isManager = isManagerRole(user.role);
   const canManage = user.role === "admin" || isManager;
+  /** Editing a day changes pay, so it is the finance manager's (and Super Admin's) call. */
+  const canEdit = user.role === "admin" || user.role === "finance_manager";
   /** Who decides this user's requests; paid leave, LOP and OT add finance. */
   const approverLabel = isManager ? "the super admin" : "your manager";
   const approversFor = (money: boolean) => {
@@ -635,11 +694,25 @@ export default function AttendanceScreen({ user, onToast }: Props) {
   }, [loadOverrideHistory]);
 
   useEffect(() => {
-    if (!logsOpen) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === "Escape") setLogsOpen(false); };
+    if (!logsOpen && !changeLogOpen) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setLogsOpen(false);
+      setChangeLogOpen(false);
+    };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [logsOpen]);
+  }, [logsOpen, changeLogOpen]);
+
+  const loadChangeLog = useCallback(async () => {
+    if (!canEdit) return;
+    try {
+      const { items } = await fetchAttendanceChanges();
+      setChangeLog(items ?? []);
+    } catch {
+      onToast("Could not load the change log", "error");
+    }
+  }, [canEdit, onToast]);
 
   const saveStatusOverride = async () => {
     if (!employeeId) return onToast("Select an employee first", "info");
@@ -677,6 +750,59 @@ export default function AttendanceScreen({ user, onToast }: Props) {
   };
 
   const visibleMonth = isTeamView ? adminMonths[employeeId] ?? null : month;
+  /** The selected employee's day being edited, as it reads now (when it is in the month shown). */
+  const editRow = visibleMonth?.days.find((row) => row.date === editDate) ?? null;
+
+  const fillEditFrom = (row: AttendanceDay | null) => {
+    setEditIn(clockOf(row?.check_in));
+    setEditOut(clockOf(row?.check_out));
+    setEditStatus(correctionStartFor(row));
+  };
+
+  const pickEditDate = (value: string) => {
+    setEditDate(value);
+    fillEditFrom(visibleMonth?.days.find((row) => row.date === value) ?? null);
+  };
+
+  const startEdit = (row: AttendanceDay) => {
+    setEditDate(row.date);
+    fillEditFrom(row);
+    setEditRemarks("");
+    document.getElementById("attendance-edit")?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+
+  const pickEmployee = (value: string) => {
+    setEmployeeId(value);
+    // Times shown in the edit form belong to the previous employee's day.
+    setEditIn("");
+    setEditOut("");
+  };
+
+  const saveCorrection = async () => {
+    if (!employeeId) return onToast("Select an employee first", "info");
+    if (!editRemarks.trim()) return onToast("Enter remarks for this change", "info");
+    const absent = editStatus === "A";
+    if (!absent && editIn && editOut && editOut <= editIn) return onToast("Check-out must be after check-in", "info");
+    setBusy(true);
+    try {
+      await correctAttendance({
+        employee_id: employeeId,
+        attendance_date: editDate,
+        status: editStatus,
+        check_in: absent ? null : editIn || null,
+        check_out: absent ? null : editOut || null,
+        remarks: editRemarks.trim(),
+      });
+      setEditRemarks("");
+      onToast(`${selectedStaff?.name || "Attendance"} · ${editDate} saved. The employee has been notified.`, "success");
+      await load(false);
+      if (changeLogOpen) await loadChangeLog();
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : "Attendance could not be saved", "error");
+    } finally {
+      setBusy(false);
+    }
+  };
   const summary = monthSummary(visibleMonth);
   // Managers see the whole request inbox; the selected employee only controls
   // the detailed calendar below it.
@@ -744,7 +870,7 @@ export default function AttendanceScreen({ user, onToast }: Props) {
   const employeePicker = (
     <label className="attendance-select attendance-employee-picker">
       Employee
-      <Select value={employeeId} onChange={setEmployeeId} ariaLabel="Attendance employee" options={staff.map((person) => ({ value: person.id, label: `${person.name}${person.staff_code ? ` · ${person.staff_code}` : ""}` }))} />
+      <Select value={employeeId} onChange={pickEmployee} ariaLabel="Attendance employee" options={staff.map((person) => ({ value: person.id, label: `${person.name}${person.staff_code ? ` · ${person.staff_code}` : ""}` }))} />
     </label>
   );
 
@@ -873,6 +999,78 @@ export default function AttendanceScreen({ user, onToast }: Props) {
                 <span><small>Unpaid time</small><strong className={selectedUnpaid ? "attendance-unpaid" : ""}>{durationLabel(selectedUnpaid)}</strong></span>
               </div>
             </section>
+            {canEdit && <section className="ds-panel attendance-permissions" id="attendance-edit">
+              <div className="ds-panel-head">
+                <div>
+                  <span className="attendance-section-kicker">FINANCE CORRECTION</span>
+                  <h2 className="ds-panel-title">Edit attendance</h2>
+                  <p className="ds-panel-sub">Change {selectedStaff?.name || "an employee"}&rsquo;s day, for example from absent to present, and add the check-in and check-out time. Remarks are required. Payroll follows the change, it is logged with your name, and the employee is notified.</p>
+                </div>
+              </div>
+              <div className="attendance-form">
+                <label>Date<DatePicker value={editDate} onChange={pickEditDate} ariaLabel="Date to edit" clearable={false} max={today} /></label>
+                <label>Mark as<Select value={editStatus} onChange={(value) => setEditStatus(value as AttendanceCorrectionStatus)} ariaLabel="Corrected attendance" options={Object.entries(CORRECTION_STATUS).map(([value, label]) => ({ value, label }))} /></label>
+                {editStatus !== "A" && <>
+                  <label>Check in<TimePicker value={editIn} onChange={setEditIn} ariaLabel="Check-in time" /></label>
+                  <label>Check out<TimePicker value={editOut} onChange={setEditOut} ariaLabel="Check-out time" /></label>
+                </>}
+                <p className="attendance-form-note">
+                  {editRow && <>Currently <strong>{statusLabel(editRow)}</strong>{editRow.check_in ? ` · ${timeOf(editRow.check_in)} → ${editRow.check_out ? timeOf(editRow.check_out) : "no check-out"}` : " · no punches"}{editRow.correction ? " · edited before" : ""}. </>}
+                  {CORRECTION_NOTE[editStatus]}
+                </p>
+                <label className="is-wide">Remarks<textarea rows={2} value={editRemarks} onChange={(event) => setEditRemarks(event.target.value)} placeholder="Why is this being changed? e.g. forgot to punch, confirmed by the branch" /></label>
+                <div className="attendance-form-actions">
+                  {editStatus !== "A" && (editIn || editOut) && (
+                    <button type="button" className="ds-ghost-btn" onClick={() => { setEditIn(""); setEditOut(""); }}>
+                      <X size={15} /> Clear times
+                    </button>
+                  )}
+                  <button type="button" className="ds-ghost-btn" onClick={() => { void loadChangeLog(); setChangeLogOpen(true); }}>
+                    <History size={15} /> Change log
+                  </button>
+                  <button type="button" className="ds-primary-btn" disabled={busy || !employeeId} onClick={() => void saveCorrection()}>
+                    <CheckCircle2 size={15} /> Save changes
+                  </button>
+                </div>
+              </div>
+              {changeLogOpen && (
+                <div className="modal-overlay active" onClick={() => setChangeLogOpen(false)}>
+                  <div className="modal-container" role="dialog" aria-modal="true" aria-labelledby="attendance-changes-title" onClick={(event) => event.stopPropagation()}>
+                    <div className="modal-header">
+                      <div>
+                        <h2 className="modal-title" id="attendance-changes-title">Attendance change log</h2>
+                        <p className="modal-subtitle">Every manual change, newest first: what the day was, what it became, and why.</p>
+                      </div>
+                      <button type="button" className="modal-close" onClick={() => setChangeLogOpen(false)} aria-label="Close"><X size={16} /></button>
+                    </div>
+                    <div className="modal-body">
+                      {changeLog.length === 0 ? (
+                        <div className="ds-empty-state"><History size={28} /><h3>No changes yet</h3></div>
+                      ) : (
+                        <div className="ds-table-wrap is-ruled">
+                          <table className="ds-table is-ruled">
+                            <thead><tr><th>Date</th><th>Employee</th><th>Change</th><th>Times</th><th>Remarks</th><th>Changed by</th><th>When</th></tr></thead>
+                            <tbody>
+                              {changeLog.map((row) => (
+                                <tr key={row.id}>
+                                  <td><strong>{row.attendance_date}</strong></td>
+                                  <td>{row.employee_name}</td>
+                                  <td>{row.previous_status ? `${STATUS[row.previous_status] ?? row.previous_status} → ` : ""}{changeLabel(row.status)}</td>
+                                  <td>{row.check_in || row.check_out ? `${clockOf(row.check_in) || "—"} → ${clockOf(row.check_out) || "—"}` : "—"}</td>
+                                  <td>{row.remarks}</td>
+                                  <td>{row.changed_by}</td>
+                                  <td>{row.changed_at ? new Date(row.changed_at).toLocaleString("en-IN") : ""}</td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              )}
+            </section>}
             {user.role === "admin" && <section className="ds-panel attendance-permissions">
               <div className="ds-panel-head">
                 <div>
@@ -929,7 +1127,7 @@ export default function AttendanceScreen({ user, onToast }: Props) {
                 </div>
               )}
             </section>}
-            <MonthTable month={visibleMonth} title="Daily attendance" />
+            <MonthTable month={visibleMonth} title="Daily attendance" onEdit={canEdit ? startEdit : undefined} />
           </>
         )}
 
@@ -1601,11 +1799,17 @@ function DutyPlanSection({
   );
 }
 
-function MonthTable({ month, title, sectionId }: { month: AttendanceMonth | null; title: string; sectionId?: string }) {
+function MonthTable({ month, title, sectionId, onEdit }: {
+  month: AttendanceMonth | null;
+  title: string;
+  sectionId?: string;
+  /** Shown to the finance manager and Super Admin: open this day in the edit form. */
+  onEdit?: (row: AttendanceDay) => void;
+}) {
   return (
     <section className="ds-panel attendance-ledger" id={sectionId}>
       <div className="ds-panel-head"><div><span className="attendance-section-kicker">DAILY CALCULATION</span><h2 className="ds-panel-title">{title}</h2><p className="ds-panel-sub">Required duty, time actually covered, and what is left uncovered after permission and grace.</p></div></div>
-      {!month?.days.length ? <div className="ds-empty-state"><CalendarDays size={28} /><h3>Attendance tracking has not started</h3><p>The calendar begins from this employee’s first punch, leave or permission.</p></div> : <div className="ds-table-wrap is-ruled"><table className="ds-table is-ruled"><thead><tr><th>Date</th><th>Result</th><th>Work session</th><th>Required</th><th>Uncovered</th><th>Paid allowance</th><th>Salary impact</th></tr></thead><tbody>
+      {!month?.days.length ? <div className="ds-empty-state"><CalendarDays size={28} /><h3>Attendance tracking has not started</h3><p>The calendar begins from this employee’s first punch, leave or permission.</p></div> : <div className="ds-table-wrap is-ruled"><table className="ds-table is-ruled"><thead><tr><th>Date</th><th>Result</th><th>Work session</th><th>Required</th><th>Uncovered</th><th>Paid allowance</th><th>Salary impact</th>{onEdit && <th />}</tr></thead><tbody>
         {[...month.days].reverse().map((row) => {
           const work = workedMinutes(row);
           const unpaid = row.unpaid_minutes ?? 0;
@@ -1616,7 +1820,7 @@ function MonthTable({ month, title, sectionId }: { month: AttendanceMonth | null
           const fullDayAbsence = row.status === "A" || row.status === "UL";
           return <tr key={row.date}>
             <td><strong>{row.date}</strong></td>
-            <td><span className={`ds-status ${row.status === "A" || row.status === "UL" ? "is-bad" : (row.status === "MP" && !(row.provisional && row.check_in)) || row.status === "LT" || row.status === "EE" ? "is-warn" : "is-info"}`}><i />{statusLabel(row)}</span></td>
+            <td><span className={`ds-status ${row.status === "A" || row.status === "UL" ? "is-bad" : (row.status === "MP" && !(row.provisional && row.check_in)) || row.status === "LT" || row.status === "EE" ? "is-warn" : "is-info"}`}><i />{statusLabel(row)}</span>{row.correction && <small className="attendance-cell-note" title={row.correction.remarks}>Edited · {row.correction.remarks.length > 48 ? `${row.correction.remarks.slice(0, 48)}…` : row.correction.remarks}</small>}</td>
             <td><strong>{row.check_in && !row.check_out ? "In progress" : row.check_in ? durationLabel(work) : "No work session"}</strong><small className="attendance-cell-note">{row.check_in ? `${timeOf(row.check_in)} → ${row.check_out ? timeOf(row.check_out) : "still checked in"}` : "No punches recorded"}</small></td>
             <td><strong>{required ? durationLabel(required) : "—"}</strong><small className="attendance-cell-note">{required ? "Shift less break" : "No duty"}</small></td>
             {/* Zero here is the normal, correct answer for a day that was
@@ -1625,6 +1829,7 @@ function MonthTable({ month, title, sectionId }: { month: AttendanceMonth | null
             <td><strong className={uncovered ? "attendance-unpaid" : "attendance-no-impact"}>{uncovered ? durationLabel(uncovered) : "0 min"}</strong><small className="attendance-cell-note">{uncovered ? "Short of the required duty" : "Requirement met"}</small></td>
             <td><strong>{durationLabel(row.paid_permission_minutes ?? 0)}</strong><small className="attendance-cell-note">{paidNote(row)}</small></td>
             <td><strong className={unpaid ? "attendance-unpaid" : "attendance-no-impact"}>{unpaid ? durationLabel(unpaid) : "No deduction"}</strong><small className="attendance-cell-note">{unpaid ? (fullDayAbsence ? "Full-day absence" : "Uncovered shift time") : "Fully covered"}</small></td>
+            {onEdit && <td><button type="button" className="attendance-view-btn" onClick={() => onEdit(row)}><Pencil size={13} /> Edit</button></td>}
           </tr>;
         })}
       </tbody></table></div>}

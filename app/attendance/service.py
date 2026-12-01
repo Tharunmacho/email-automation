@@ -1,11 +1,12 @@
 """Application service enforcing attendance workflow invariants."""
 from __future__ import annotations
 
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
+from zoneinfo import ZoneInfo
 import calendar
 
-from app.attendance.engine import AttendancePolicy, calculate_day, local_day, shift_bounds
-from app.attendance.models import AttendanceStatus, AdjustmentRequest, CalendarDayRequest, DutyPlanRequest, ExtraOTDecision, ExtraOTRequest, PermissionDecision, PermissionRequest, PunchRequest, Shift, ShiftAssignmentRequest
+from app.attendance.engine import AttendancePolicy, as_utc, calculate_day, local_day, settled_day, shift_bounds
+from app.attendance.models import AttendanceStatus, AdjustmentRequest, AttendanceCorrectionRequest, CalendarDayRequest, DutyPlanRequest, ExtraOTDecision, ExtraOTRequest, PermissionDecision, PermissionRequest, PunchRequest, Shift, ShiftAssignmentRequest
 from app.attendance.office_calendar import festival_holiday, standard_shift
 from app.attendance.repository import AttendanceRepository
 from app.holidays import government_holiday
@@ -43,6 +44,35 @@ def _non_working_status(
             return None
         return declared
     return AttendanceStatus.WEEKLY_OFF if weekly_off else None
+
+
+def _created_at(row: dict) -> datetime:
+    """When a stored adjustment was made, for putting a day's changes in order."""
+    value = row.get("created_at") or row.get("approved_at")
+    return as_utc(value) if isinstance(value, datetime) else datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _corrected_punches(punches: list[dict], correction: dict) -> list[dict]:
+    """The day's punches with a correction's check-in and check-out in place.
+
+    A corrected time replaces every punch of its kind, so a wrong 11:40 check-in
+    is replaced by the corrected 09:55 rather than sitting beside it. A time the
+    correction leaves blank keeps whatever was recorded.
+    """
+    corrected = list(punches)
+    for action in ("check_in", "check_out"):
+        moment = correction.get(action)
+        if moment:
+            corrected = [row for row in corrected if row.get("action") != action]
+            corrected.append({"action": action, "occurred_at": moment, "correction_id": correction.get("id")})
+    return sorted(corrected, key=lambda row: as_utc(row["occurred_at"]))
+
+
+def _office_moment(day: date, clock: time | None, timezone_name: str) -> datetime | None:
+    """An office wall-clock time on ``day``, as UTC."""
+    if clock is None:
+        return None
+    return datetime.combine(day, clock.replace(second=0, microsecond=0), tzinfo=ZoneInfo(timezone_name)).astimezone(timezone.utc)
 
 
 def _stage_fields(approvals: dict | None) -> dict:
@@ -136,20 +166,44 @@ class AttendanceService:
         )
         is_weekly_off = day.weekday() == weekly_off_index and not planned_duty
         punches = self.repository.effective_punches_for_day(employee_id, day)
-        adjustments = self.repository.adjustments_for_day(employee_id, day)
+        adjustments = sorted(self.repository.adjustments_for_day(employee_id, day), key=_created_at)
         recovered = sum(int(row.get("recovered_minutes", 0)) for row in adjustments if row.get("kind") == "time_recovery")
-        status_override = next((row.get("status") for row in reversed(adjustments) if row.get("kind") == "status_override"), None)
-        result = calculate_day(
-            day, punches, shift=shift, now=now, policy=self.policy,
-            approved_permissions=permissions,
-            recovered_minutes=recovered,
-            non_working_status=_non_working_status(
-                calendar_day, planned_duty=planned_duty,
-                weekly_off=is_weekly_off,
-            ),
+        # The latest correction decides the day; earlier ones stay as history.
+        correction = next((row for row in reversed(adjustments) if row.get("kind") == "correction"), None)
+        if correction:
+            punches = _corrected_punches(punches, correction)
+        if correction and correction.get("status") != "calculated":
+            result = settled_day(
+                day, punches, AttendanceStatus(correction["status"]), shift=shift, policy=self.policy,
+            )
+        else:
+            result = calculate_day(
+                day, punches, shift=shift, now=now, policy=self.policy,
+                approved_permissions=permissions,
+                recovered_minutes=recovered,
+                # A day corrected to "work it out from the times" was worked,
+                # whatever the calendar said about it.
+                non_working_status=None if correction else _non_working_status(
+                    calendar_day, planned_duty=planned_duty,
+                    weekly_off=is_weekly_off,
+                ),
+            )
+        if correction:
+            result["status_overridden"] = True
+            result["correction"] = {
+                "id": correction.get("id"),
+                "status": correction.get("status"),
+                "remarks": correction.get("reason", ""),
+                "corrected_by": correction.get("approved_by"),
+                "corrected_at": correction.get("approved_at"),
+            }
+        # An older label-only status override still applies when it is the
+        # most recent manual change of the day.
+        latest_manual = next(
+            (row for row in reversed(adjustments) if row.get("kind") in {"status_override", "correction"}), None,
         )
-        if status_override:
-            result["status"] = str(status_override)
+        if latest_manual and latest_manual.get("kind") == "status_override" and latest_manual.get("status"):
+            result["status"] = str(latest_manual["status"])
             result["status_overridden"] = True
         result["employee_id"] = employee_id
         result["raw_event_ids"] = [row.get("id") for row in punches if row.get("id")]
@@ -261,6 +315,51 @@ class AttendanceService:
             values["occurred_at"] = timestamp.astimezone(timezone.utc)
         values.update(approved_by=approver_id, approved_at=datetime.now(timezone.utc))
         return self.repository.append_adjustment(values)
+
+    def correct(self, request: AttendanceCorrectionRequest, approver_id: str, *, now: datetime | None = None) -> dict:
+        """Record a finance manager's or Super Admin's edit of one day.
+
+        Every edit is a new row, so the change log keeps what the day read
+        before it, who changed it and why. The latest row decides the day (see
+        `day`). Nothing is overwritten: the employee's own punches stay on file.
+        """
+        timezone_name = self.policy.timezone_name
+        now = as_utc(now or datetime.now(timezone.utc))
+        if request.attendance_date > local_day(now, timezone_name):
+            raise AttendanceError("attendance can only be edited for today or an earlier date")
+        check_in = _office_moment(request.attendance_date, request.check_in, timezone_name)
+        check_out = _office_moment(request.attendance_date, request.check_out, timezone_name)
+        for label, moment in (("check-in", check_in), ("check-out", check_out)):
+            if moment and moment > now:
+                raise AttendanceError(f"the {label} time has not happened yet")
+        if request.status == "calculated":
+            # Working the day out needs both ends of it, from this edit or from
+            # what was already recorded.
+            punches = _corrected_punches(
+                self.repository.effective_punches_for_day(request.employee_id, request.attendance_date),
+                {"check_in": check_in, "check_out": check_out},
+            )
+            ins = [as_utc(row["occurred_at"]) for row in punches if row["action"] == "check_in"]
+            outs = [as_utc(row["occurred_at"]) for row in punches if row["action"] == "check_out"]
+            if not ins or not outs:
+                raise AttendanceError("enter both the check-in and the check-out time to work the day out from them")
+            if max(outs) <= min(ins):
+                raise AttendanceError("check-out must be after check-in")
+        before = self.day(request.employee_id, request.attendance_date, now=now)
+        return self.repository.append_adjustment({
+            "employee_id": request.employee_id,
+            "attendance_date": request.attendance_date.isoformat(),
+            "kind": "correction",
+            "status": request.status,
+            "check_in": check_in,
+            "check_out": check_out,
+            "reason": request.remarks,
+            "previous_status": before.get("status"),
+            "previous_check_in": before.get("check_in"),
+            "previous_check_out": before.get("check_out"),
+            "approved_by": approver_id,
+            "approved_at": now,
+        })
 
     def assign_shift(self, request: ShiftAssignmentRequest, approver_id: str) -> dict:
         return self.repository.assign_shift({
