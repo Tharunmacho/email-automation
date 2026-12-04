@@ -578,12 +578,17 @@ def test_score_outside_one_to_five_is_rejected(api, score):
 # --------------------------------------------------------------------------- #
 #  Demo accounts
 # --------------------------------------------------------------------------- #
-def test_demo_endpoint_offers_only_the_super_admin(api):
-    """The login screen advertises one way in, and it is the admin dashboard.
+def test_demo_endpoint_offers_only_the_super_admin(api, monkeypatch):
+    """With demo mode on, the login screen advertises one way in: the admin
+    dashboard.
 
     The staff account still exists and still signs in — see the seeding tests
     below — it is just not published to anyone who loads the login page.
     """
+    from app.api import routes
+
+    monkeypatch.setattr(routes.settings, "demo_accounts_enabled", True)
+    monkeypatch.setattr(routes.settings, "admin_password", "demo-pw")
     body = api.get("/auth/demo-accounts").json()
     assert body["enabled"] is True
     by_role = {a["role"]: a for a in body["accounts"]}

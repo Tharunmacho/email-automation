@@ -679,30 +679,21 @@ class UserRepository:
 
 
 def ensure_seed_user(email: str, password: str, name: str = "Administrator") -> None:
+    """Create the first admin account if it does not exist yet.
+
+    Create-only. It used to reset the password of an existing account on every
+    start, which put a password changed in the CRM back to the configured one
+    on the next restart. The demo admin is seeded separately, and only when
+    demo mode is on (`ensure_demo_accounts`).
+    """
+    if not (email and password):
+        return
     repo = UserRepository()
     was_deleted = getattr(repo, "was_deleted_email", lambda _email: False)
-    if email and password:
-        existing = repo.find_by_email(email)
-        if not existing and not was_deleted(email):
-            repo.create(email=email, password=password, name=name, role="admin")
-            log.info("Seeded initial admin account: %s", email)
-        elif existing:
-            repo.set_password(email, password)
+    if not repo.find_by_email(email) and not was_deleted(email):
+        repo.create(email=email, password=password, name=name, role="admin")
+        log.info("Seeded initial admin account: %s", email)
 
-    from app.config import settings
-
-    if settings.demo_admin_email and settings.demo_admin_password:
-        existing_demo_admin = repo.find_by_email(settings.demo_admin_email)
-        if not existing_demo_admin and not was_deleted(settings.demo_admin_email):
-            repo.create(
-                email=settings.demo_admin_email,
-                password=settings.demo_admin_password,
-                name="Super Admin",
-                role="admin",
-            )
-            log.info("Seeded demo admin account: %s", settings.demo_admin_email)
-        elif existing_demo_admin:
-            repo.set_password(settings.demo_admin_email, settings.demo_admin_password)
 
 def ensure_demo_accounts(
     admin_email: str,

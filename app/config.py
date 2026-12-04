@@ -306,21 +306,25 @@ class Settings(BaseSettings):
     auto_reply_lock_ttl_seconds: int = 600
 
     # ---- Auth ----
-    # Signs session tokens. MUST be set in production: leaving the default
-    # means anyone who reads this file can mint a valid admin token.
+    # Signs session tokens. MUST be set: anyone who reads this file could mint
+    # a valid admin token with the default, so the API refuses to start on it
+    # (outside the test suite; see `_require_auth_secret` in app/api/routes.py).
     auth_secret: str = "dev-only-change-me"
     auth_token_ttl_hours: int = 12
-    # Seed account, created once on startup if it does not already exist.
+    # Seed account, created on startup only if it does not exist yet. No
+    # default password: set ADMIN_PASSWORD to create the first admin. An
+    # existing account keeps its password; change it from the Users page.
     admin_email: str = "adira@gmail.com"
-    admin_password: str = "adira@2026"
+    admin_password: str = ""
 
     # ---- Demo Accounts & SLA ----
-    # Seeded on startup and published by /auth/demo-accounts, which is
-    # unauthenticated — only the admin account is advertised, and turning this
-    # off silences the endpoint entirely.
-    demo_accounts_enabled: bool = True
+    # Off by default. When on, the admin account is created on startup and
+    # /auth/demo-accounts, which is unauthenticated, hands its email and
+    # password to anyone who loads the login page. Never enable it on a server
+    # that holds real data.
+    demo_accounts_enabled: bool = False
     demo_admin_email: str = "adira@gmail.com"
-    demo_admin_password: str = "adira@2026"
+    demo_admin_password: str = ""
     # How long a profile may sit allocated-but-unresolved before the sweep calls
     # it a breach, measured from `assigned_at` (falling back to `ingested_at`)
     # until it is opened or judged.

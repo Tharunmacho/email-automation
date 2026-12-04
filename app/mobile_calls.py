@@ -42,6 +42,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from pymongo import ASCENDING, DESCENDING, ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
+from app import login_limit
 from app.api.routes import current_user, users
 from app.branches import can_see
 from app.db.dedup import normalize_phone
@@ -175,7 +176,8 @@ def current_device(x_api_key: str | None = Header(default=None)) -> dict:
 @router.post("/login")
 def mobile_login(payload: MobileLogin) -> dict:
     """Exchange CRM credentials for a long-lived device token."""
-    user = users.authenticate(payload.email, payload.password)
+    # Shares the web sign-in's lockout, so the phone is not a way around it.
+    user = login_limit.authenticate(users, payload.email, payload.password)
     if not user:
         raise HTTPException(status_code=401, detail="Invalid email or password")
     if not user.active:

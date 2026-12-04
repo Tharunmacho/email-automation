@@ -55,6 +55,7 @@ from app.core.models import (
 )
 from app.core.crm_ids import candidate_code
 from app.core.security import create_token, read_token, verify_service_key
+from app import login_limit
 from app.whatsapp.groups import (
     GroupIntakeDisabled,
     GroupIntakeError,
@@ -167,6 +168,26 @@ async def mongo_exception_handler(request: Request, exc: PyMongoError):
         status_code=500,
         content={"detail": f"Database operation failed: {exc}"},
     )
+
+
+@app.on_event("startup")
+def _require_auth_secret() -> None:
+    """Refuse to serve while the session-signing secret is the built-in default.
+
+    The default sits in app/config.py, so with it anyone who has read the code
+    can sign a token the API accepts as any user, admin included. Failing here
+    turns a forgotten AUTH_SECRET into a deploy that will not start rather than
+    a silent hole. The test suite runs on the default by design.
+    """
+    if _under_test():
+        return
+    default = type(settings).model_fields["auth_secret"].default
+    if not settings.auth_secret or settings.auth_secret == default:
+        raise RuntimeError(
+            "AUTH_SECRET is not set, or is still the built-in default. Set it to a long "
+            "random value (python -c \"import secrets; print(secrets.token_urlsafe(48))\") "
+            "and restart."
+        )
 
 
 @app.on_event("startup")
@@ -413,7 +434,8 @@ def _readable_or_404(candidate_id: str, user: dict, context: str | None = None):
 
 @app.post("/auth/login")
 def login(payload: LoginRequest) -> dict:
-    user = users.authenticate(payload.email, payload.password)
+    # 429 after repeated wrong passwords for this email; see app.login_limit.
+    user = login_limit.authenticate(users, payload.email, payload.password)
     if not user:
         # One message for both cases, so the response cannot be used to work
         # out which email addresses have accounts.

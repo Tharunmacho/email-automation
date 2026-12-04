@@ -14,8 +14,11 @@ services:
     image: mongo:7
     container_name: resume_mongo
     restart: unless-stopped
+    # Loopback only, like Redis below: this MongoDB has no password, so on
+    # 0.0.0.0 anyone on the same network could read or change the data.
+    # Containers in this file still reach it as mongo:27017.
     ports:
-      - "27017:27017"
+      - "127.0.0.1:27017:27017"
     volumes:
       - mongo_data:/data/db
 
