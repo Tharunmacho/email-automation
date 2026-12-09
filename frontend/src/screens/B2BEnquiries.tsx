@@ -451,6 +451,7 @@ export default function B2BEnquiries({ onActivity }: B2BEnquiriesProps) {
 
   const handleDelete = async (enquiry: B2BEnquiryRecord) => {
     setBusy(true);
+    setFormError("");
     try {
       await deleteB2BEnquiryAPI(enquiry.id);
       setRecords((prev) => {
@@ -801,7 +802,10 @@ export default function B2BEnquiries({ onActivity }: B2BEnquiriesProps) {
           onFormChange={(patch) => setConvertForm((prev) => (prev ? { ...prev, ...patch } : prev))}
           onStatus={(status) => void handleStatus(open, status)}
           onConvert={handleConvert}
-          onDelete={() => setConfirmDeleteId(open.id)}
+          onDelete={() => {
+            setFormError("");
+            setConfirmDeleteId(open.id);
+          }}
         />
       )}
 
@@ -855,6 +859,12 @@ export default function B2BEnquiries({ onActivity }: B2BEnquiriesProps) {
                 This removes the record of what was asked for. If the enquiry was real and
                 came to nothing, close it instead — a closed enquiry keeps its history.
               </p>
+              {formError && (
+                <p className="sh-form-error" role="alert">
+                  <AlertTriangle size={14} />
+                  <span>{formError}</span>
+                </p>
+              )}
             </div>
             <div className="modal-footer">
               <button className="modal-cancel-btn" onClick={() => setConfirmDeleteId(null)} disabled={busy} data-dialog-initial-focus>
@@ -1283,7 +1293,8 @@ function LogEnquiryDialog({ busy, onClose, onSubmit }: LogEnquiryDialogProps) {
   };
 
   return (
-    <div className="cm-overlay active" onClick={() => !busy && onClose()}>
+    // No close on a backdrop click: a stray click would discard the whole form.
+    <div className="cm-overlay active">
       <div
         ref={dialogRef}
         className="cm-dialog sh-modal"

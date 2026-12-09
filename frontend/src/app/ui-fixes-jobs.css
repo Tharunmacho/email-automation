@@ -1,0 +1,27 @@
+/* Job Orders screen fixes (screens/JobOrders.tsx). */
+
+/* A refused save, or a list that is only this browser's saved copy. */
+.jo-banner { margin: 0; align-items: flex-start; line-height: 1.45; }
+.jo-banner svg { flex-shrink: 0; margin-top: 2px; }
+.jo-banner > span { flex: 1 1 auto; min-width: 0; }
+.jo-banner-btn {
+  flex-shrink: 0;
+  padding: .2rem .65rem;
+  border: 1px solid currentColor;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+.jo-banner-btn:disabled { opacity: .6; cursor: default; }
+
+/* A failed create or edit, said beside the buttons that retry it. */
+.modal-footer .jo-form-error { flex: 1 1 auto; min-width: 0; margin: 0 auto 0 0; text-align: left; }
+
+/* The keyword ranking sits behind its button, under the main match panel. */
+.jod-keyword-bar { display: flex; justify-content: flex-start; }
+
+/* The register's row menu, portalled out of the scrolling table. */
+.jo-row-menu { min-width: 168px; }

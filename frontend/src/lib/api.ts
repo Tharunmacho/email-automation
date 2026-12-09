@@ -1703,6 +1703,8 @@ export interface DueCallback {
   phone?: string | null;
   remarks?: string | null;
   callback_marked_at?: string | null;
+  /** The call-back time picked on the recruiter's phone, when one was; `due_at` follows it. */
+  callback_at?: string | null;
   due_at?: string | null;
   assigned_staff_name?: string | null;
 }
@@ -2197,7 +2199,11 @@ export interface CallbackTask {
   remarks: string;
   score: number | null;
   marked_at: string | null;
+  /** The call-back time picked on the recruiter's phone, when one was. */
+  callback_at?: string | null;
+  /** The phone's time when set, else 24 hours after the verdict. */
   due_at: string | null;
+  /** A day after `due_at`. */
   overdue_at: string | null;
   state: "scheduled" | "due" | "overdue";
   /** Hours since the callback was marked; null when the verdict has no clock. */
@@ -2218,6 +2224,48 @@ export interface CallbackTasksResponse {
 /** Every callback outstanding in the caller's scope. */
 export function listTasksAPI(): Promise<CallbackTasksResponse> {
   return request<CallbackTasksResponse>("/tasks");
+}
+
+/** A one-time QR code that signs the PlaceDesk Calls app in as the current user. */
+export interface PhonePairing {
+  pairing_id: string;
+  qr_payload: string;
+  /** SVG data URI, ready for an <img>. */
+  qr_svg: string;
+  expires_at: string;
+  ttl_seconds: number;
+}
+
+export type PhonePairingStatus =
+  | { status: "pending"; expires_at: string }
+  | { status: "linked"; device_name: string; linked_at: string }
+  | { status: "expired" };
+
+/** A phone signed in to the CRM (by QR or password). */
+export interface LinkedPhone {
+  id: string;
+  user_id: string;
+  device_name: string;
+  app_version: string;
+  last_seen_at: string | null;
+  revoked: boolean;
+}
+
+export function createPhonePairing(): Promise<PhonePairing> {
+  return request<PhonePairing>("/api/mobile/pairing", { method: "POST" });
+}
+
+export function getPhonePairing(pairingId: string): Promise<PhonePairingStatus> {
+  return request<PhonePairingStatus>(`/api/mobile/pairing/${encodeURIComponent(pairingId)}`, { cache: "no-store" });
+}
+
+/** Phones the caller may see: an administrator gets everyone's, so filter by user_id for "mine". */
+export function listLinkedPhones(): Promise<{ items: LinkedPhone[] }> {
+  return request<{ items: LinkedPhone[] }>("/api/mobile/devices", { cache: "no-store" });
+}
+
+export function signOutPhone(deviceId: string): Promise<{ status: string }> {
+  return request<{ status: string }>(`/api/mobile/devices/${encodeURIComponent(deviceId)}`, { method: "DELETE" });
 }
 
 export interface CountryRow {

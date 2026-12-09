@@ -1,0 +1,18 @@
+/* User Management, Settings and the phone panel: layout that used to be inline. */
+
+/* The "one active administrator" note under the accounts table. */
+.um-admin-note { margin-top: 1rem; }
+
+/* Work timing in Edit account: the current hours and the button that opens the form. */
+.um-work-timing-summary { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem 1rem; }
+.um-work-timing-summary .modal-hint { margin: 0; }
+.um-work-timing-form { display: grid; gap: .75rem; padding: .9rem 1rem; border: 1px solid var(--border-blue-faint); border-radius: var(--radius-lg); background: var(--tint-1); }
+
+/* Settings: the signed-in user's linked phones. */
+.settings-phone-list { flex-direction: column; align-items: stretch; gap: 8px; }
+.settings-phone-row { display: flex; align-items: center; gap: 12px; }
+.settings-phone-row > span { flex: 1; min-width: 0; }
+.settings-phone-error { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; color: var(--error-ink); }
+
+/* A ghost button whose action is destructive: red at rest, not only on hover. */
+.ds-ghost-btn.is-danger.is-quiet-danger { color: var(--error-ink); }

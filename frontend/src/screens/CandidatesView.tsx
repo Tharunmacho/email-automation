@@ -9,8 +9,8 @@ import {
   CheckCircle2,
   ChevronLeft,
   ChevronRight,
+  Download,
   Edit3,
-  ExternalLink,
   FileSearch,
   LayoutGrid,
   Loader2,
@@ -203,6 +203,14 @@ function getSourceLine(candidate: CandidateRecord): string {
   if (agent) return agent;
   if (candidate.source !== "whatsapp") return candidate.source === "upload" ? "Admin upload" : "Email";
   return candidate.source_bot_number || (candidate.source_bot_id ? `Bot ID ${candidate.source_bot_id}` : "WhatsApp");
+}
+
+/** One CSV cell: quoted when it must be, and never read as a formula. */
+function csvCell(raw: string): string {
+  let value = raw.replace(/\r\n?/g, "\n").trim();
+  // A cell opening with = + - @ is executed by a spreadsheet, not displayed.
+  if (/^[=+\-@]/.test(value)) value = `'${value}`;
+  return /[",\n]/.test(value) ? `"${value.replace(/"/g, '""')}"` : value;
 }
 
 function getAdded(candidate: CandidateRecord): string {
@@ -464,7 +472,7 @@ export default function CandidatesView({
         return !Number.isNaN(at) && at >= from && at < to;
       }).length;
 
-    const out = {} as Record<TalentFilter, number | null>;
+    const out = {} as Record<TalentFilter, { change: number | null; current: number }>;
     for (const { id } of FILTERS) {
       // Measured on the whole pool, not on the current slice: the card for
       // "Verified" has to keep reading verified while "Needs review" is the
@@ -480,10 +488,47 @@ export default function CandidatesView({
             });
       const current = countIn(rows, thisMonth, now.getTime());
       const previous = countIn(rows, lastMonth, thisMonth);
-      out[id] = previous > 0 ? ((current - previous) / previous) * 100 : null;
+      out[id] = { change: previous > 0 ? ((current - previous) / previous) * 100 : null, current };
     }
     return out;
   }, [scopedCandidates]);
+
+  /** Every row the current search and filters leave, not just the page shown. */
+  const exportCsv = () => {
+    if (sorted.length === 0) return;
+    const header = [
+      "Candidate ID", "Name", "Role", "Experience", "Phone", "Email",
+      "Destination country", "Status", "Assigned to", "Source", "Added",
+    ];
+    const lines = sorted.map((candidate) => {
+      const years = getExperienceYears(candidate);
+      return [
+        getReference(candidate),
+        getDisplayName(candidate),
+        getDesignation(candidate),
+        years === null ? "" : formatExperience(years),
+        getContact(candidate),
+        getEmail(candidate),
+        candidate.profile?.destination_country ?? "",
+        getStatus(candidate).label,
+        candidate.assigned_staff_name ?? "",
+        getSourceLine(candidate),
+        candidate.created_at ? getAdded(candidate) : "",
+      ].map((cell) => csvCell(String(cell ?? ""))).join(",");
+    });
+    const csv = `\uFEFF${[header.join(","), ...lines].join("\r\n")}\r\n`;
+    const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    const link = document.createElement("a");
+    const now = new Date();
+    const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    link.href = url;
+    link.download = `candidates-${stamp}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    onToast?.(`Exported ${formatInt(sorted.length)} candidate${sorted.length === 1 ? "" : "s"}.`, "success");
+  };
 
   const toggleSort = (key: SortKey) =>
     setSort((prev) =>
@@ -649,11 +694,17 @@ export default function CandidatesView({
         </div>
 
         <div className="ds-head-actions">
-          <button type="button" className="ds-ghost-btn" onClick={onAddCandidate}>
-            <Plus size={15} /> Add candidate
+          <button
+            type="button"
+            className="ds-ghost-btn"
+            onClick={exportCsv}
+            disabled={sorted.length === 0}
+            title={sorted.length === 0 ? "No candidates to export" : "Download the candidates listed below as a CSV file"}
+          >
+            <Download size={15} /> Export CSV
           </button>
-          <button type="button" className="ds-primary-btn">
-            <ExternalLink size={15} /> Export CSV
+          <button type="button" className="ds-primary-btn" onClick={onAddCandidate}>
+            <Plus size={15} /> Add candidate
           </button>
         </div>
       </header>
@@ -665,7 +716,7 @@ export default function CandidatesView({
       <div className="ds-stats" role="tablist" aria-label="Filter candidates">
         {FILTERS.map(({ id, label }) => {
           const Icon = FILTER_ICONS[id];
-          const trend = filterTrends[id];
+          const { change: trend, current: arrivals } = filterTrends[id];
           return (
             <button
               key={id}
@@ -684,7 +735,10 @@ export default function CandidatesView({
               <span className="ds-stat-value">{formatInt(filterCounts[id])}</span>
               <span className="ds-stat-foot">
                 {trend === null ? (
-                  <em className="ds-stat-quiet">No arrivals this month</em>
+                  // No percentage without a last month to measure against.
+                  <em className="ds-stat-quiet">
+                    {arrivals > 0 ? `${formatInt(arrivals)} new this month` : "No arrivals this month"}
+                  </em>
                 ) : (
                   <>
                     <em className={trend >= 0 ? "is-up" : "is-down"}>
@@ -873,7 +927,7 @@ export default function CandidatesView({
                       <dd>{candidate.assigned_staff_name || "Unassigned"}</dd>
                     </div>
                     <div>
-                      <dt>Source bot</dt>
+                      <dt>Source</dt>
                       <dd>{getSourceLine(candidate)}</dd>
                     </div>
                   </dl>

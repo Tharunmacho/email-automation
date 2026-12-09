@@ -4,6 +4,12 @@ import "./product.css";
 import "./reference.css";
 import "./palettes.css";
 import "./mapping.css";
+import "./ui-fixes.css";
+import "./ui-fixes-hr.css";
+import "./ui-fixes-jobs.css";
+import "./ui-fixes-candidates.css";
+import "./ui-fixes-staff.css";
+import "./ui-fixes-data.css";
 
 export const metadata: Metadata = {
   title: "PlaceDesk",

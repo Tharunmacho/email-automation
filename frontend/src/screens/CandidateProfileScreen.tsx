@@ -43,7 +43,6 @@ import {
   getCandidateIdentity,
   getCandidateWhatsAppChat,
   identityFileUrl,
-  resumeDownloadUrl,
   type AadhaarRecord,
   type CandidateRecord,
   type CandidateReadContext,
@@ -174,6 +173,30 @@ const STATUS_CHOICES: { value: EvaluationStatus; label: string }[] = [
   // Rang, no answer. A call icon in the top bar reminds the owner 24 hours on.
   { value: "callback", label: "Callback" },
 ];
+
+/** "follow_up_needed" → "Follow up needed", for codes with no label of their own. */
+function sentenceCase(code: string): string {
+  const words = code.replace(/[_-]+/g, " ").trim().toLowerCase();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : "";
+}
+
+/** A stored verdict status as the reviewer chose it, not as the database spells it. */
+function verdictLabel(status?: string | null): string {
+  if (!status || status === "pending") return "Pending";
+  return STATUS_CHOICES.find((choice) => choice.value === status)?.label ?? sentenceCase(status);
+}
+
+/**
+ * A document date for reading. Only a plain ISO date is reformatted: scans also
+ * yield partial or oddly shaped dates, and those are shown as they were read.
+ */
+function formatDocDate(value?: string | null): string {
+  const text = (value ?? "").trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})(?:T|$)/.exec(text);
+  if (!match) return text;
+  const date = new Date(Number(match[1]), Number(match[2]) - 1, Number(match[3]));
+  return Number.isNaN(date.getTime()) ? text : formatDateFull(date);
+}
 
 /**
  * One label/value pair, or nothing when the value is blank.
@@ -359,7 +382,7 @@ function IdentityCard({ document }: { document: IdentityDocument }) {
         {aadhaar ? (
           <>
             <Fact label="Name" value={document.name} />
-            <Fact label="Date of birth" value={document.date_of_birth} />
+            <Fact label="Date of birth" value={formatDocDate(document.date_of_birth)} />
             <Fact label="Gender" value={document.gender} />
             <Fact label="Address" value={document.address} />
             <Fact label="Care of" value={document.care_of} />
@@ -373,10 +396,10 @@ function IdentityCard({ document }: { document: IdentityDocument }) {
               label="Name"
               value={[document.given_names, document.surname].filter(Boolean).join(" ")}
             />
-            <Fact label="Date of birth" value={document.date_of_birth} />
+            <Fact label="Date of birth" value={formatDocDate(document.date_of_birth)} />
             <Fact label="Nationality" value={document.nationality} />
-            <Fact label="Issued" value={document.date_of_issue} />
-            <Fact label="Expires" value={document.expiry_date} />
+            <Fact label="Issued" value={formatDocDate(document.date_of_issue)} />
+            <Fact label="Expires" value={formatDocDate(document.expiry_date)} />
             <Fact label="Issuing country" value={document.issuing_country} />
           </>
         )}
@@ -455,8 +478,6 @@ export default function CandidateProfileScreen({
   // candidate id so a different candidate is a different component instance.
   // Resetting these in an effect instead would render the previous reviewer's
   // notes for a frame before correcting itself.
-  const [downloading, setDownloading] = useState(false);
-  const [downloadError, setDownloadError] = useState<string | null>(null);
   const [score, setScore] = useState(candidate.evaluation_score ?? 0);
   const [status, setStatus] = useState<EvaluationStatus>(
     candidate.evaluation_status && candidate.evaluation_status !== "pending"
@@ -560,6 +581,14 @@ export default function CandidateProfileScreen({
 
   const industry = industryOf(profile);
   const highestQualification = highestQualificationOf(profile);
+  const receivedByBot = fromWhatsApp
+    ? candidate.source_bot_number || (candidate.source_bot_id ? `Bot ID ${candidate.source_bot_id}` : "WhatsApp bot")
+    : "";
+  // Name, designation and the contact lines are in the header above; this card
+  // holds only what the header does not, and is not drawn when that is nothing.
+  const hasDetails = [industry, highestQualification, view.experience, view.languages, receivedByBot].some(
+    (value) => !isBlankValue(value),
+  );
 
   // ---- what they applied for ---------------------------------------------- #
   // The job title as stored, falling back to the controlled category so a
@@ -645,7 +674,7 @@ export default function CandidateProfileScreen({
 
   /** Only sections that actually carry something are offered or drawn. */
   const sections = [
-    { id: "details", label: "Details", present: true },
+    { id: "details", label: "Details", present: hasDetails },
     { id: "documents", label: "CV & attachments", present: Boolean(documents) },
     { id: "job", label: "Job & preferences", present: hasJobDetails },
     { id: "passport", label: "Passport", present: hasPassportSection },
@@ -680,21 +709,6 @@ export default function CandidateProfileScreen({
       block: "center",
     });
     window.setTimeout(() => document.getElementById("cprof-eval-remarks")?.focus(), 350);
-  };
-
-  const handleDownload = async () => {
-    setDownloadError(null);
-    setDownloading(true);
-    try {
-      await saveFile(
-        resumeDownloadUrl(candidate.id, readContext),
-        candidate.resume?.original_filename || "resume.pdf",
-      );
-    } catch (err) {
-      setDownloadError(err instanceof Error ? err.message : "Could not download the resume file.");
-    } finally {
-      setDownloading(false);
-    }
   };
 
   const contactChips = [
@@ -775,7 +789,7 @@ export default function CandidateProfileScreen({
           </button>
 
           {evaluation && (
-            <button type="button" className="cscreen-btn is-primary" onClick={openRemarks}>
+            <button type="button" className="cscreen-btn" onClick={openRemarks}>
               <MessageSquareText size={15} />
               {candidate.evaluation_notes ? "Edit remarks" : "Add remarks"}
             </button>
@@ -787,21 +801,8 @@ export default function CandidateProfileScreen({
             </button>
           )}
 
-          {/* Only offered when a file exists. See `hasResume`. */}
-          {hasResume ? (
-            <button
-              type="button"
-              className="cscreen-btn"
-              onClick={handleDownload}
-              disabled={downloading}
-            >
-              <Download size={15} /> {downloading ? "Downloading…" : "Download resume"}
-            </button>
-          ) : (
-            <button type="button" className="cscreen-btn" disabled title="No résumé file was received for this candidate.">
-              <Download size={15} /> No resume on file
-            </button>
-          )}
+          {/* The résumé downloads from the "Current CV" row of the CV &
+              attachments panel below; a second button here said the same thing. */}
 
           {/* Completing a review lives in the verdict panel ("Save & complete").
               Only taking a completed review back stays up here, for admins. */}
@@ -818,8 +819,6 @@ export default function CandidateProfileScreen({
           )}
         </div>
       </div>
-
-      {downloadError && <div className="cscreen-error">Resume download failed — {downloadError}</div>}
 
       {/* Reported rather than swallowed, and reported once.
           A failed lookup and a candidate with no scans on file produce the same
@@ -899,29 +898,20 @@ export default function CandidateProfileScreen({
       <div className={reviewing ? "cprof-review" : "cprof-review is-plain"}>
         <div className="cprof-sections">
         {recruitment}
-        <section className="cprof-card" id={sectionId("details")}>
-          <h3 className="cprof-card-title">Candidate details</h3>
-          <div className="cprof-facts">
-            <Fact label="Name" value={view.full_name} />
-            <Fact label="Designation" value={view.designation} />
-            <Fact label="Industry" value={industry} />
-            <Fact label="Highest qualification" value={highestQualification} />
-            <Fact label="Total experience" value={view.experience ? `${view.experience} year(s)` : ""} />
-            <Fact label="Languages" value={view.languages} />
-            <Fact label="Email" value={view.email} />
-            {/* "Received at (To email)" used to sit here, showing which of our
-                own inboxes the CV landed in. That is our plumbing, not a fact
-                about the candidate, and it read as one more contact address on
-                a card that is otherwise all of theirs. It is still on the
-                record — `source_email.to_addr` — for anyone tracing where a
-                résumé came in. */}
-            <Fact label="Phone" value={view.phone} />
-            {fromWhatsApp && <Fact label="Received by bot" value={candidate.source_bot_number || (candidate.source_bot_id ? `Bot ID ${candidate.source_bot_id}` : "WhatsApp bot")} />}
-            <Fact label="LinkedIn" value={view.linkedin} />
-            <Fact label="GitHub" value={view.github} />
-            <Fact label="Address" value={view.location} />
-          </div>
-        </section>
+        {hasDetails && (
+          <section className="cprof-card" id={sectionId("details")}>
+            <h3 className="cprof-card-title">Candidate details</h3>
+            <div className="cprof-facts">
+              <Fact label="Industry" value={industry} />
+              <Fact label="Highest qualification" value={highestQualification} />
+              <Fact label="Total experience" value={view.experience ? `${view.experience} year(s)` : ""} />
+              <Fact label="Languages" value={view.languages} />
+              {/* Which of our own inboxes a CV landed in is our plumbing and is
+                  not shown; it stays on the record as `source_email.to_addr`. */}
+              <Fact label="Received by bot" value={receivedByBot} />
+            </div>
+          </section>
+        )}
 
         {documents && <div id={sectionId("documents")}>{documents}</div>}
 
@@ -1027,10 +1017,10 @@ export default function CandidateProfileScreen({
                       <Fact label="Given names" value={passport.given_names} />
                       <Fact label="Nationality" value={passport.nationality} />
                       <Fact label="Issuing country" value={passport.issuing_country} />
-                      <Fact label="Date of birth" value={passport.date_of_birth} />
+                      <Fact label="Date of birth" value={formatDocDate(passport.date_of_birth)} />
                       <Fact label="Sex" value={passport.sex} />
-                      <Fact label="Date of issue" value={passport.date_of_issue} />
-                      <Fact label="Date of expiry" value={passport.expiry_date} />
+                      <Fact label="Date of issue" value={formatDocDate(passport.date_of_issue)} />
+                      <Fact label="Date of expiry" value={formatDocDate(passport.expiry_date)} />
                       <Fact label="Personal number" value={passport.personal_number} />
                       {/* Read off the printed data page rather than the MRZ,
                           which is where the place of issue lives and nowhere
@@ -1056,7 +1046,7 @@ export default function CandidateProfileScreen({
                 )}
                 <div className="cprof-facts">
                   <Fact label="Passport number" value={profile.passport_number} />
-                  <Fact label="Passport expiry" value={profile.passport_expiry} />
+                  <Fact label="Passport expiry" value={formatDocDate(profile.passport_expiry)} />
                 </div>
               </>
             )}
@@ -1110,7 +1100,7 @@ export default function CandidateProfileScreen({
                     label="Aadhaar number"
                     value={aadhaar.aadhaar_number || aadhaar.masked_aadhaar_number}
                   />
-                  <Fact label="Date of birth" value={aadhaar.date_of_birth} />
+                  <Fact label="Date of birth" value={formatDocDate(aadhaar.date_of_birth)} />
                   <Fact
                     label="Year of birth"
                     value={aadhaar.year_of_birth ? String(aadhaar.year_of_birth) : ""}
@@ -1144,11 +1134,7 @@ export default function CandidateProfileScreen({
             <div className="cprof-facts">
               <Fact
                 label="Verdict Status"
-                value={
-                  candidate.evaluation_status
-                    ? candidate.evaluation_status.replace("_", " ").toUpperCase()
-                    : "Pending"
-                }
+                value={verdictLabel(candidate.evaluation_status)}
               />
               {candidate.evaluation_score ? (
                 <>
@@ -1426,7 +1412,7 @@ export default function CandidateProfileScreen({
                   className={`eval-field-hint ${hasRemarks ? "is-ready" : "is-required"}`}
                 >
                   {hasRemarks
-                    ? "Save these remarks before completing the review."
+                    ? "Saved together with your rating and outcome when you press a save button below."
                     : "Compulsory before you can rate or submit this review."}
                 </p>
               </div>
@@ -1607,7 +1593,7 @@ export default function CandidateProfileScreen({
                       <li key={`${entry.at}-${index}`} className={`eval-log-row is-${entry.action}`}>
                         <div className="eval-log-head">
                           <strong>{entry.by_user_name || "Unknown user"}</strong>
-                          {entry.by_role && <span className="eval-log-role">{entry.by_role}</span>}
+                          {entry.by_role && <span className="eval-log-role">{sentenceCase(entry.by_role)}</span>}
                           <span className="eval-log-action">
                             {entry.action === "completed"
                               ? "completed the review"
@@ -1624,7 +1610,7 @@ export default function CandidateProfileScreen({
                             {entry.status && (
                               <span className={`eval-log-status is-${entry.status}`}>
                                 {entry.status === "callback" && <Phone size={11} aria-hidden="true" />}
-                                {entry.status.replace(/_/g, " ")}
+                                {verdictLabel(entry.status)}
                               </span>
                             )}
                             {entry.score ? (

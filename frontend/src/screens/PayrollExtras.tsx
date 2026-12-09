@@ -8,7 +8,10 @@
 
 import { useCallback, useEffect, useState } from "react";
 import DatePicker from "@/components/ui/DatePicker";
-import { Check, Download, FileText, History, Paperclip, PencilLine, Plus, Receipt, RefreshCw, RotateCcw, Send, Trash2, X } from "lucide-react";
+import { Check, ChevronDown, Download, FileText, History, Paperclip, PencilLine, Plus, Receipt, RefreshCw, RotateCcw, Send, Trash2, X } from "lucide-react";
+
+import { confirmDialog } from "@/components/ui/ConfirmDialog";
+import { useModalFocus } from "@/components/ui/useModalFocus";
 
 import {
   addIncentive,
@@ -39,6 +42,14 @@ function when(iso?: string): string {
   return new Intl.DateTimeFormat("en-IN", { dateStyle: "medium", timeStyle: "short", timeZone: "Asia/Kolkata" }).format(new Date(iso));
 }
 
+/** A calendar date (YYYY-MM-DD) as people read it; the API value is left alone. */
+function dayLabel(isoDate?: string | null): string {
+  if (!isoDate) return "—";
+  const parsed = new Date(`${isoDate.slice(0, 10)}T00:00:00`);
+  if (Number.isNaN(parsed.getTime())) return isoDate;
+  return new Intl.DateTimeFormat("en-IN", { day: "numeric", month: "short", year: "numeric" }).format(parsed);
+}
+
 const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 // --------------------------------------------------------------------------- //
@@ -61,6 +72,7 @@ export function ReimbursementsPanel({ currentUserId, onToast, onChanged }: {
   const [submitting, setSubmitting] = useState(false);
   const [deciding, setDeciding] = useState("");
   const [notes, setNotes] = useState<Record<string, string>>({});
+  const [formOpen, setFormOpen] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -92,6 +104,7 @@ export function ReimbursementsPanel({ currentUserId, onToast, onChanged }: {
       setDescription("");
       setFile(null);
       setFileKey((key) => key + 1);
+      setFormOpen(false);
       await load();
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Could not submit the reimbursement", "error");
@@ -126,10 +139,15 @@ export function ReimbursementsPanel({ currentUserId, onToast, onChanged }: {
             <p>Claim an expense with an optional bill photo or document. Once Yoosuf approves, the amount is added to that month&rsquo;s net payable salary.</p>
           </div>
         </div>
-        {pending > 0 && <span className="payroll-count">{pending} pending</span>}
+        <div className="payroll-head-actions">
+          {pending > 0 && <span className="payroll-count">{pending} pending</span>}
+          <button type="button" className={`payroll-save-btn ui-disclosure-toggle ${formOpen ? "is-expanded" : ""}`} aria-expanded={formOpen} aria-controls="reimbursement-claim-form" onClick={() => setFormOpen((value) => !value)}>
+            <Plus size={15} /> New claim <ChevronDown size={15} className="ui-disclosure-caret" aria-hidden="true" />
+          </button>
+        </div>
       </div>
 
-      <div className="payroll-settings">
+      {formOpen && <div className="payroll-settings payroll-claim-form ui-disclosure-drop" id="reimbursement-claim-form">
         <div className="payroll-settings-title"><Send size={15} /> New claim</div>
         <div className="payroll-extras-form">
           <label>Amount (₹)<input type="number" min="1" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} disabled={submitting} /></label>
@@ -142,7 +160,7 @@ export function ReimbursementsPanel({ currentUserId, onToast, onChanged }: {
             {submitting ? <RefreshCw size={15} className="icon-spin" /> : <Send size={15} />} Submit for approval
           </button>
         </div>
-      </div>
+      </div>}
 
       {loading ? (
         <div className="payroll-empty is-compact" role="status"><RefreshCw className="icon-spin" /><strong>Loading claims</strong></div>
@@ -165,7 +183,7 @@ export function ReimbursementsPanel({ currentUserId, onToast, onChanged }: {
               {items.map((claim) => (
                 <tr key={claim.id}>
                   <td><strong>{claim.employee_id === currentUserId ? "You" : claim.employee_name}</strong><small className="payroll-extras-sub">Claimed {when(claim.created_at)}</small></td>
-                  <td>{claim.description}<small className="payroll-extras-sub">Spent on {claim.expense_date}</small></td>
+                  <td>{claim.description}<small className="payroll-extras-sub">Spent on {dayLabel(claim.expense_date)}</small></td>
                   <td className="is-num">{money.format(claim.amount)}</td>
                   <td>
                     {claim.attachment
@@ -311,7 +329,7 @@ export function NetPayableLogs({ year, month, refreshKey }: { year: number; mont
 }
 
 // --------------------------------------------------------------------------- //
-//  Payslip: asks for the payment date and incentives, then downloads
+//  Payslip: asks for the payment date, shows the incentives, then downloads
 // --------------------------------------------------------------------------- //
 export function PayslipDialog({ row, year, month, onClose, onSaved, onToast }: {
   row: PayrollRow;
@@ -323,6 +341,7 @@ export function PayslipDialog({ row, year, month, onClose, onSaved, onToast }: {
 }) {
   const [paymentDate, setPaymentDate] = useState(row.payment_date ?? todayIso());
   const [busy, setBusy] = useState(false);
+  const dialogRef = useModalFocus<HTMLDivElement>(true, () => { if (!busy) onClose(); });
 
   const save = async () => {
     if (!paymentDate || busy) return;
@@ -342,7 +361,7 @@ export function PayslipDialog({ row, year, month, onClose, onSaved, onToast }: {
 
   return (
     <div className="modal-overlay active" onClick={() => !busy && onClose()}>
-      <div className="modal-container is-narrow" role="dialog" aria-modal="true" aria-labelledby="payslip-title" onClick={(event) => event.stopPropagation()}>
+      <div ref={dialogRef} className="modal-container is-narrow" role="dialog" aria-modal="true" aria-labelledby="payslip-title" tabIndex={-1} onClick={(event) => event.stopPropagation()}>
         <div className="modal-header">
           <div>
             <h2 className="modal-title" id="payslip-title">Payslip for {MONTHS[month - 1]} {year}</h2>
@@ -355,11 +374,11 @@ export function PayslipDialog({ row, year, month, onClose, onSaved, onToast }: {
 
           <div className="payroll-settings-title">Incentives this month</div>
           {row.incentives.length === 0
-            ? <p className="payroll-extras-sub">None. Add incentives in the Incentives section below the payroll table.</p>
+            ? <p className="payroll-extras-sub">None. Add them with the Incentive button on this employee&rsquo;s payroll row.</p>
             : (
               <ul className="payroll-payslip-incentives">
                 {row.incentives.map((item) => (
-                  <li key={item.id}><strong>{money.format(item.amount)}</strong> · {item.remarks || "No remarks"} <span className="payroll-extras-sub">{item.incentive_date}</span></li>
+                  <li key={item.id}><strong>{money.format(item.amount)}</strong> · {item.remarks || "No remarks"} <span className="payroll-extras-sub">{dayLabel(item.incentive_date)}</span></li>
                 ))}
               </ul>
             )}
@@ -407,6 +426,7 @@ export function IncentiveDialog({ row, year, month, onClose, onChanged, onToast 
   const [incentiveDate, setIncentiveDate] = useState(todayIso());
   const [remarks, setRemarks] = useState("");
   const [busy, setBusy] = useState(false);
+  const dialogRef = useModalFocus<HTMLDivElement>(true, () => { if (!busy) onClose(); });
 
   const load = useCallback(async () => {
     try {
@@ -448,7 +468,12 @@ export function IncentiveDialog({ row, year, month, onClose, onChanged, onToast 
   };
 
   const remove = async (item: PayrollIncentive) => {
-    if (!window.confirm(`Remove the ${money.format(item.amount)} incentive?`)) return;
+    if (!(await confirmDialog({
+      title: `Remove the ${money.format(item.amount)} incentive?`,
+      message: `${row.name}'s net payable for ${MONTHS[month - 1]} drops by this amount.`,
+      confirmLabel: "Remove",
+      danger: true,
+    }))) return;
     setBusy(true);
     try {
       await deleteIncentive(year, month, item.id);
@@ -466,7 +491,7 @@ export function IncentiveDialog({ row, year, month, onClose, onChanged, onToast 
 
   return (
     <div className="modal-overlay active" onClick={() => !busy && onClose()}>
-      <div className="modal-container is-narrow" role="dialog" aria-modal="true" aria-labelledby="incentive-title" onClick={(event) => event.stopPropagation()}>
+      <div ref={dialogRef} className="modal-container is-narrow" role="dialog" aria-modal="true" aria-labelledby="incentive-title" tabIndex={-1} onClick={(event) => event.stopPropagation()}>
         <div className="modal-header">
           <div>
             <h2 className="modal-title" id="incentive-title">Incentives — {MONTHS[month - 1]} {year}</h2>
@@ -476,7 +501,7 @@ export function IncentiveDialog({ row, year, month, onClose, onChanged, onToast 
         </div>
         <div className="modal-body payroll-settings">
           <div className="payroll-extras-form">
-            <label>Amount (₹)<input type="number" min="1" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} disabled={busy} autoFocus /></label>
+            <label>Amount (₹)<input type="number" min="1" step="0.01" value={amount} onChange={(event) => setAmount(event.target.value)} disabled={busy} data-dialog-initial-focus /></label>
             <label>Date<DatePicker value={incentiveDate} onChange={setIncentiveDate} disabled={busy} ariaLabel="Incentive date" clearable={false} /></label>
             <label className="is-wide">Remarks<input value={remarks} maxLength={500} onChange={(event) => setRemarks(event.target.value)} onKeyDown={(event) => { if (event.key === "Enter") void add(); }} placeholder="e.g. Interview incentive" disabled={busy} /></label>
             <button type="button" className="payroll-save-btn" disabled={!valid || busy} onClick={() => void add()}>
@@ -490,8 +515,6 @@ export function IncentiveDialog({ row, year, month, onClose, onChanged, onToast 
           ) : !items.length ? (
             <p className="payroll-extras-sub">No incentives yet. Add as many as needed above.</p>
           ) : (
-            /* Framed like every other payroll table: its 860px minimum would
-               otherwise push the panel wider than a phone screen. */
             <div className="payroll-table-wrap">
               <table className="payroll-table">
                 <thead>
@@ -500,7 +523,7 @@ export function IncentiveDialog({ row, year, month, onClose, onChanged, onToast 
                 <tbody>
                   {items.map((item) => (
                     <tr key={item.id}>
-                      <td>{item.incentive_date}</td>
+                      <td>{dayLabel(item.incentive_date)}</td>
                       <td className="is-num">{money.format(item.amount)}</td>
                       <td>{item.remarks || "—"}<small className="payroll-extras-sub">Added by {item.created_by_name || "—"}</small></td>
                       <td className="is-actions">

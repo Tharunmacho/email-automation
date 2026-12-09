@@ -5,12 +5,11 @@ import { AlertTriangle, AtSign, LogOut, Mail, Phone, RefreshCw, ScanText, Shield
 
 import {
   fetchIngestRules,
-  listUsersAPI,
   type AuthUser,
   type IngestRules,
-  type ManagedUser,
 } from "@/lib/api";
 import { roleLabel } from "@/lib/roles";
+import LinkPhonePanel from "@/components/LinkPhonePanel";
 
 interface SettingsScreenProps {
   user: AuthUser;
@@ -19,7 +18,6 @@ interface SettingsScreenProps {
 
 interface AdminConfiguration {
   rules: IngestRules;
-  users: ManagedUser[];
 }
 
 type AdminProbe =
@@ -41,9 +39,9 @@ export default function SettingsScreen({ user, onSignOut }: SettingsScreenProps)
   useEffect(() => {
     if (!isAdmin) return;
     let active = true;
-    Promise.all([fetchIngestRules(), listUsersAPI()]).then(
-      ([rules, users]) => {
-        if (active) setAdminConfig({ state: "ready", value: { rules, users: users.items ?? [] } });
+    fetchIngestRules().then(
+      (rules) => {
+        if (active) setAdminConfig({ state: "ready", value: { rules } });
       },
       (error: unknown) => {
         if (active) {
@@ -80,18 +78,6 @@ export default function SettingsScreen({ user, onSignOut }: SettingsScreenProps)
       value: mailbox,
       active: adminConfig.value.rules.mailbox.configured,
     }] : [];
-  }, [adminConfig]);
-
-  const configuredMobiles = useMemo(() => {
-    if (adminConfig.state !== "ready") return [];
-    return adminConfig.value.users
-      .filter((account) => Boolean(account.phone?.trim()))
-      .map((account) => ({
-        id: account.id,
-        label: account.name || account.email,
-        value: account.phone!.trim(),
-        active: account.active,
-      }));
   }, [adminConfig]);
 
   return (
@@ -132,12 +118,14 @@ export default function SettingsScreen({ user, onSignOut }: SettingsScreenProps)
         </div>
       </section>
 
+      <LinkPhonePanel userId={user.id} />
+
       {isAdmin && (
         <section className="ds-panel settings-config" aria-labelledby="settings-config-title">
           <div className="ds-panel-head is-split">
             <div>
-              <h2 id="settings-config-title" className="ds-panel-title">Configured communication</h2>
-              <p className="ds-panel-sub">Read-only automation inboxes, mobile contacts, and OCR source currently in use.</p>
+              <h2 id="settings-config-title" className="ds-panel-title">Email inboxes and document reading</h2>
+              <p className="ds-panel-sub">Read-only: the inboxes résumés are collected from, and the service that reads scanned documents.</p>
             </div>
             <span className="db-pill is-info">Admin only</span>
           </div>
@@ -145,20 +133,20 @@ export default function SettingsScreen({ user, onSignOut }: SettingsScreenProps)
           {adminConfig.state === "loading" ? (
             <div className="settings-config-state db-feedback is-loading" role="status" aria-live="polite">
               <span className="app-boot-spinner" aria-hidden="true" />
-              <div><strong>Loading communication settings</strong><span>Checking configured accounts and OCR services…</span></div>
+              <div><strong>Loading inbox settings</strong><span>Checking the email inboxes and the document reading service…</span></div>
             </div>
           ) : adminConfig.state === "error" ? (
             <div className="settings-config-state db-feedback is-error" role="alert">
               <span className="db-feedback-icon"><AlertTriangle size={20} /></span>
-              <div><strong>Communication settings are unavailable</strong><span>{adminConfig.message}</span></div>
+              <div><strong>Inbox settings are unavailable</strong><span>{adminConfig.message}</span></div>
               <button type="button" className="db-btn" onClick={() => { setAdminConfig({ state: "loading" }); setConfigNonce((value) => value + 1); }}>
                 <RefreshCw size={14} /> Try again
               </button>
             </div>
           ) : (
             <div className="settings-config-grid">
-              <section className="settings-config-block">
-                <div className="settings-config-head"><Mail size={16} /><h3>Email automation inboxes</h3></div>
+              <section className="settings-config-block is-ocr">
+                <div className="settings-config-head"><Mail size={16} /><h3>Inboxes résumés are collected from</h3></div>
                 <div className="settings-config-list">
                   {configuredEmails.length ? configuredEmails.map((entry) => (
                     <div className="settings-config-row" key={entry.id}>
@@ -171,25 +159,11 @@ export default function SettingsScreen({ user, onSignOut }: SettingsScreenProps)
                 </div>
               </section>
 
-              <section className="settings-config-block">
-                <div className="settings-config-head"><Phone size={16} /><h3>Configured mobile numbers</h3></div>
-                <div className="settings-config-list">
-                  {configuredMobiles.length ? configuredMobiles.map((entry) => (
-                    <div className="settings-config-row" key={entry.id}>
-                      <span><strong>{entry.value}</strong><small>{entry.label}</small></span>
-                      <span className={`ds-status ${entry.active ? "is-ok" : "is-neutral"}`}>
-                        <i aria-hidden="true" />{entry.active ? "Active" : "Inactive"}
-                      </span>
-                    </div>
-                  )) : <p className="settings-empty">No mobile number is configured.</p>}
-                </div>
-              </section>
-
               <section className="settings-config-block is-ocr">
-                <div className="settings-config-head"><ScanText size={16} /><h3>OCR source</h3></div>
+                <div className="settings-config-head"><ScanText size={16} /><h3>Document reading service</h3></div>
                 <div className="settings-ocr-source">
                   <span className="settings-ocr-mark"><ScanText size={20} /></span>
-                  <span><strong>{adminConfig.value.rules.ocr.provider}</strong><small>Document OCR and scanned résumé extraction</small></span>
+                  <span><strong>{adminConfig.value.rules.ocr.provider}</strong><small>Reads text from scanned documents and résumés</small></span>
                   <span className={`db-pill ${adminConfig.value.rules.ocr.provider_configured ? "is-verified" : "is-pending"}`}>
                     {adminConfig.value.rules.ocr.provider_configured ? "Configured" : "API key required"}
                   </span>

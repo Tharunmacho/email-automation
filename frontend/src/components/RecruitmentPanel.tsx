@@ -104,6 +104,44 @@ const INTERVIEW_LABEL: Record<InterviewStatus, string> = {
   unavailable: "Unavailable",
 };
 
+const OFFER_LABEL: Record<OfferStatus, string> = {
+  issued: "Issued",
+  accepted: "Accepted",
+  declined: "Declined",
+};
+
+/** What the line under the offer says about it. */
+const OFFER_NOTE: Record<OfferStatus, string> = {
+  issued: "Waiting for the candidate's answer",
+  accepted: "Accepted and signed",
+  declined: "Declined by the candidate",
+};
+
+const TARGET_TYPE_LABEL: Record<string, string> = {
+  company: "Company",
+  associate: "Associate",
+};
+
+const EVENT_TYPE_LABEL: Record<string, string> = {
+  submitted: "Submitted",
+  unsubmitted: "Unsubmitted",
+  interview: "Interview",
+  outcome: "Outcome",
+  offer: "Offer",
+  mapping: "Mapping",
+};
+
+/** "offer_declined" → "Offer declined", for a code with no label of its own. */
+function sentenceCase(code: string): string {
+  const words = code.replace(/[_-]+/g, " ").trim().toLowerCase();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : "";
+}
+
+function labelOf(map: Record<string, string>, code?: string | null): string {
+  if (!code) return "";
+  return map[code] ?? sentenceCase(code);
+}
+
 const SUBMITTED_STATES: RecruitmentStatus[] = [
   "submitted_to_company",
   "submitted_to_associate",
@@ -138,7 +176,7 @@ function eventTitle(event: RecruitmentEvent): string {
     case "unsubmitted":
       return `Unsubmitted from ${event.job_order_id ?? event.target_name ?? "job order"}`;
     case "interview":
-      return `Interview ${event.status ?? ""}`;
+      return `Interview ${labelOf(INTERVIEW_LABEL, event.status).toLowerCase()}`.trim();
     case "outcome":
       return `${OUTCOME_LABEL[(event.status ?? "selected") as InterviewOutcome] ?? event.status}${event.returned_to_pool ? " · returned to pool" : ""}`;
     case "mapping": {
@@ -149,7 +187,7 @@ function eventTitle(event: RecruitmentEvent): string {
       return `${STAGE_META[stage]?.title ?? stage}: ${answerLabel(stage, entry).toLowerCase()}`;
     }
     default:
-      return `Offer ${event.status ?? ""}`;
+      return `Offer ${labelOf(OFFER_LABEL, event.status).toLowerCase()}`.trim();
   }
 }
 
@@ -456,7 +494,7 @@ export default function RecruitmentPanel({
           <strong>{candidate.submission_target_name || "—"}</strong>
           <small>
             {candidate.submission_target_type
-              ? `${candidate.submission_target_type} · ${when(candidate.submission_date)}`
+              ? `${labelOf(TARGET_TYPE_LABEL, candidate.submission_target_type)} · ${when(candidate.submission_date)}`
               : "Not submitted"}
           </small>
         </div>
@@ -469,8 +507,14 @@ export default function RecruitmentPanel({
         </div>
         <div>
           <span>Offer</span>
-          <strong>{candidate.offer_status ?? "—"}</strong>
-          <small>{locked ? "Accepted and signed" : "No standing offer"}</small>
+          <strong>{labelOf(OFFER_LABEL, candidate.offer_status) || "—"}</strong>
+          <small>
+            {locked
+              ? OFFER_NOTE.accepted
+              : candidate.offer_status
+                ? OFFER_NOTE[candidate.offer_status as OfferStatus] ?? sentenceCase(candidate.offer_status)
+                : "No standing offer"}
+          </small>
         </div>
         <div>
           <span>Last outcome</span>
@@ -560,7 +604,7 @@ export default function RecruitmentPanel({
             Notes
             <textarea rows={2} value={submitNotes} onChange={(e) => setSubmitNotes(e.target.value)} placeholder="Why this candidate suits this requirement" />
           </label>
-          <button type="button" className="ds-primary-btn" disabled={busy} onClick={() => void doSubmit()}>
+          <button type="button" className="ds-primary-btn" disabled={busy || !targetName.trim()} title={!targetName.trim() ? `Choose ${article} ${targetType} first` : undefined} onClick={() => void doSubmit()}>
             <Send size={15} /> Submit and record the date
           </button>
         </div>
@@ -577,10 +621,10 @@ export default function RecruitmentPanel({
             <DateTimePicker value={interviewAt} onChange={setInterviewAt} ariaLabel="Interview" />
           </label>
           <label className="is-wide">
-            Notes
+            Notes <span aria-hidden="true">*</span>
             <textarea rows={2} value={interviewNotes} onChange={(e) => setInterviewNotes(e.target.value)} placeholder="Round, panel, or why it did not happen" />
           </label>
-          <button type="button" className="ds-primary-btn" disabled={busy} onClick={() => void doInterview()}>
+          <button type="button" className="ds-primary-btn" disabled={busy || !interviewNotes.trim()} title={!interviewNotes.trim() ? "Add a note first" : undefined} onClick={() => void doInterview()}>
             <CalendarClock size={15} /> Save interview status
           </button>
         </div>
@@ -593,7 +637,7 @@ export default function RecruitmentPanel({
             <Select value={outcome} onChange={(value) => setOutcome(value as InterviewOutcome)} ariaLabel="Client decision" options={[{ value: "selected", label: "Selected" }, { value: "on_hold", label: "On hold" }, { value: "rejected", label: "Rejected" }, { value: "offer_declined", label: "Offer declined" }]} />
           </label>
           <label className="is-wide">
-            Notes
+            Notes <span aria-hidden="true">*</span>
             <textarea rows={2} value={outcomeNotes} onChange={(e) => setOutcomeNotes(e.target.value)} placeholder="What the company said" />
           </label>
           {(outcome === "rejected" || outcome === "offer_declined") && (
@@ -602,7 +646,7 @@ export default function RecruitmentPanel({
               new job orders. The decision itself stays on their record.
             </p>
           )}
-          <button type="button" className="ds-primary-btn" disabled={busy} onClick={() => void doOutcome()}>
+          <button type="button" className="ds-primary-btn" disabled={busy || !outcomeNotes.trim()} title={!outcomeNotes.trim() ? "Add a note first" : undefined} onClick={() => void doOutcome()}>
             <CheckCircle2 size={15} /> Record outcome
           </button>
         </div>
@@ -615,7 +659,7 @@ export default function RecruitmentPanel({
             <Select value={offerStatus} onChange={(value) => setOfferStatus(value as OfferStatus)} ariaLabel="Offer status" options={[...(!locked ? [{ value: "issued", label: "Issued" }] : []), { value: "accepted", label: "Accepted / signed" }, { value: "declined", label: "Declined by candidate" }]} />
           </label>
           <label className="is-wide">
-            Notes
+            Notes <span aria-hidden="true">*</span>
             <textarea rows={2} value={offerNotes} onChange={(e) => setOfferNotes(e.target.value)} placeholder="Salary, start date, or why it was declined" />
           </label>
           <p className="recruit-note">
@@ -625,7 +669,7 @@ export default function RecruitmentPanel({
                 ? "Declining releases the candidate back to the available pool."
                 : "Issuing an offer does not lock the candidate; accepting it does."}
           </p>
-          <button type="button" className="ds-primary-btn" disabled={busy} onClick={() => void doOffer()}>
+          <button type="button" className="ds-primary-btn" disabled={busy || !offerNotes.trim()} title={!offerNotes.trim() ? "Add a note first" : undefined} onClick={() => void doOffer()}>
             <FileSignature size={15} /> Save offer status
           </button>
         </div>
@@ -662,7 +706,7 @@ export default function RecruitmentPanel({
                 ? "The destination moves and ownership stays put — for a correction that should not disturb a review already under way."
                 : "Handing the candidate to a specific person. If they are not on the desk for that country, the move is recorded as a deliberate override."}
           </p>
-          <button type="button" className="ds-primary-btn" disabled={busy} onClick={() => void doReassign()}>
+          <button type="button" className="ds-primary-btn" disabled={busy || !country.trim() || !reassignReason.trim()} title={!country.trim() ? "Choose a destination country first" : !reassignReason.trim() ? "Add a reason first" : undefined} onClick={() => void doReassign()}>
             <MapPinned size={15} /> Reassign candidate
           </button>
         </div>
@@ -678,7 +722,7 @@ export default function RecruitmentPanel({
           <ol>
             {[...history].reverse().map((event, index) => (
               <li key={`${event.type}-${event.at}-${index}`}>
-                <span className="recruit-event-type">{event.type}</span>
+                <span className="recruit-event-type">{labelOf(EVENT_TYPE_LABEL, event.type)}</span>
                 <span className="recruit-event-body">
                   <strong>{eventTitle(event)}</strong>
                   {event.notes && <small>{event.notes}</small>}

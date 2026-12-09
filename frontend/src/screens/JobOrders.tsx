@@ -1,6 +1,7 @@
 "use client";
 
 import React, { useCallback, useState, useEffect, useMemo } from "react";
+import { createPortal } from "react-dom";
 import {
   Plus,
   Search,
@@ -40,6 +41,8 @@ import WebsiteListingFields, { cleanWebsite, websiteDefaults } from "@/component
 import JobPosterField from "@/components/jobOrders/JobPosterField";
 import DatePicker from "@/components/ui/DatePicker";
 import Select from "@/components/ui/Select";
+import { confirmDialog } from "@/components/ui/ConfirmDialog";
+import { usePopover } from "@/components/ui/usePopover";
 import StatTile, { type StatTone } from "@/components/ui/StatTile";
 import { useModalFocus } from "@/components/ui/useModalFocus";
 import type { LogEntry } from "@/components/dashboard/ActivityLog";
@@ -83,6 +86,17 @@ const STATUS_TONE: Record<JobOrderStatus, StatTone> = {
   FILLED: "green",
   CLOSED: "slate",
 };
+
+/** What a status is called on screen. The stored values stay as they are. */
+const STATUS_LABEL: Record<JobOrderStatus, string> = {
+  OPEN: "Open",
+  "IN PROGRESS": "In progress",
+  FILLED: "Filled",
+  CLOSED: "Closed",
+};
+
+/** The most each part of a keyword match can score; together they make 100. */
+const MATCH_MAX = { skill: 45, role: 35, exp: 20 } as const;
 
 function scoreTone(score: number): StatTone {
   if (score >= 90) return "green";
@@ -169,6 +183,16 @@ function formatSalary(raw?: string): string {
   const last3 = value.slice(-3);
   const rest = value.slice(0, -3);
   return rest ? `${rest.replace(/\B(?=(\d{2})+(?!\d))/g, ",")},${last3}` : last3;
+}
+
+/** Salary as shown to a reader: the rupee sign only goes on a bare number. */
+function displaySalary(raw?: string): string {
+  const value = (raw ?? "").trim();
+  return /^\d+$/.test(value) ? `\u20B9 ${formatSalary(value)}` : formatSalary(value);
+}
+
+function errorText(err: unknown): string {
+  return err instanceof Error && err.message ? err.message : "the server could not be reached";
 }
 
 function parseMinExperienceYears(expStr?: string): number {
@@ -393,13 +417,13 @@ export function calculateCandidateMatch(
   });
 
   const skillRatio = reqSkills.length > 0 ? matchedSkills.length / reqSkills.length : 1;
-  const skillScore = Math.round(skillRatio * 45);
+  const skillScore = Math.round(skillRatio * MATCH_MAX.skill);
 
   const directRoleHits = roleTokens.filter((token) => containsTerm(candidateRoleEvidence, token));
   const contextualRoleMatch = Boolean(targetRoleConcept?.some((alias) => containsTerm(candidateRoleEvidence, alias)));
   const roleMatched = !targetRole || contextualRoleMatch || (roleTokens.length > 0 && directRoleHits.length / roleTokens.length >= 0.5);
   const roleScore = roleMatched
-    ? Math.round(Math.max(0.6, roleTokens.length ? directRoleHits.length / roleTokens.length : 1) * 35)
+    ? Math.round(Math.max(0.6, roleTokens.length ? directRoleHits.length / roleTokens.length : 1) * MATCH_MAX.role)
     : 0;
   const roleStatusText = roleMatched ? (contextualRoleMatch ? "Role Match: Context aligned" : "Role Match: Aligned") : "Role Mismatch";
 
@@ -414,7 +438,7 @@ export function calculateCandidateMatch(
 
   if (eligibleForExperience && reqExpYears > 0) {
     if (candExpYears >= reqExpYears) {
-      expScore = 20;
+      expScore = MATCH_MAX.exp;
       expMatched = true;
       expStatusText = `Met Min Exp (${candExpYears} yrs)`;
     } else {
@@ -428,7 +452,7 @@ export function calculateCandidateMatch(
       expMatched = false;
       expStatusText = `Overqualified (${candExpYears} yrs exp)`;
     } else {
-      expScore = 20;
+      expScore = MATCH_MAX.exp;
       expMatched = true;
       expStatusText = "Fresher Suitable";
     }
@@ -538,6 +562,67 @@ function ScoreRadialGauge({ score, state }: { score: number; state: "open" | "on
 
 
 
+interface OrderRowMenuProps {
+  title: string;
+  closed: boolean;
+  onEdit: () => void;
+  onToggleClose: () => void;
+  onDelete: () => void;
+}
+
+/**
+ * The "more" menu on a row of the register.
+ *
+ * Portalled to <body>: the table scrolls sideways inside `.ds-table-wrap`, and
+ * a menu drawn inside it was cut off on the last rows.
+ */
+function OrderRowMenu({ title, closed, onEdit, onToggleClose, onDelete }: OrderRowMenuProps) {
+  const { open, up, anchorRef, panelRef, style, toggle, close } = usePopover(130);
+  // Every choice shuts the menu before it acts.
+  const pick = (action: () => void) => () => {
+    close(false);
+    action();
+  };
+
+  return (
+    <>
+      <button
+        ref={anchorRef}
+        type="button"
+        className="jo-icon-btn"
+        onClick={toggle}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={`Actions for ${title}`}
+      >
+        <MoreVertical size={15} />
+      </button>
+      {open &&
+        createPortal(
+          <div
+            ref={panelRef}
+            className={`ui-pop jo-row-menu ${up ? "is-up" : ""}`}
+            style={{ ...style, minWidth: 168 }}
+            role="menu"
+            aria-label={`Actions for ${title}`}
+          >
+            <button type="button" role="menuitem" className="dropdown-item" onClick={pick(onEdit)}>
+              <Pencil size={14} /><span>Edit</span>
+            </button>
+            <button type="button" role="menuitem" className="dropdown-item" onClick={pick(onToggleClose)}>
+              <CheckCircle size={14} />
+              <span>{closed ? "Reopen order" : "Close order"}</span>
+            </button>
+            <button type="button" role="menuitem" className="dropdown-item danger" onClick={pick(onDelete)}>
+              <Trash2 size={14} /><span>Delete</span>
+            </button>
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
 interface JobOrdersProps {
   candidates?: CandidateRecord[];
   /** Re-read matches after a profile or recruitment transition changes. */
@@ -643,6 +728,16 @@ export default function JobOrders({
   const [activeMenuId, setActiveMenuId] = useState<string | null>(null);
 
   const [copiedSummary, setCopiedSummary] = useState(false);
+  // The keyword ranking is the quick second opinion; it stays shut until asked for.
+  const [keywordOpen, setKeywordOpen] = useState(false);
+
+  /** The list could not be read from the server. */
+  const [loadError, setLoadError] = useState("");
+  /** A change that was shown on screen but the server did not keep. */
+  const [actionError, setActionError] = useState("");
+  /** Create or edit is waiting on the server. */
+  const [saving, setSaving] = useState(false);
+  const [formError, setFormError] = useState("");
 
   // Candidate matching filter + sort state
   const [matchFilter, setMatchFilter] = useState<"ALL" | "TOP" | "SUBMITTED" | "ROLE">("ALL");
@@ -702,27 +797,42 @@ export default function JobOrders({
   const [newTerms, setNewTerms] = useState<TermsDraft>(() => termsDraft());
   const [editTerms, setEditTerms] = useState<TermsDraft>(() => termsDraft());
 
-  useEffect(() => {
-    let active = true;
-    listJobOrdersAPI()
-      .then((res) => {
-        if (!active) return;
-        const items = (res.items ?? []) as JobOrderRecord[];
-        setOrders(items);
-        writeCache(CACHE_KEYS.jobOrders, items);
-      })
-      .catch(() => {
-        const cached = readCache<JobOrderRecord>(CACHE_KEYS.jobOrders);
-        if (active && cached) setOrders(cached);
-      })
-      .finally(() => {
-        if (active) setOrdersLoading(false);
-      });
+  const loadOrders = useCallback(
+    () =>
+      listJobOrdersAPI()
+        .then((res) => {
+          const items = (res.items ?? []) as JobOrderRecord[];
+          setOrders(items);
+          writeCache(CACHE_KEYS.jobOrders, items);
+          // An open order follows the server's copy, or closes if it is gone.
+          setSelectedOrder((current) => (current ? items.find((o) => o.id === current.id) ?? null : current));
+          setLoadError("");
+        })
+        .catch((err) => {
+          const cached = readCache<JobOrderRecord>(CACHE_KEYS.jobOrders);
+          if (cached) setOrders(cached);
+          setLoadError(errorText(err));
+        })
+        .finally(() => setOrdersLoading(false)),
+    [],
+  );
 
-    return () => {
-      active = false;
-    };
-  }, []);
+  useEffect(() => {
+    void loadOrders();
+  }, [loadOrders]);
+
+  const retryLoad = () => {
+    setOrdersLoading(true);
+    void loadOrders();
+  };
+
+  /** A change already on screen was refused: say so, and show what the server has. */
+  const saveFailed = (what: string, err: unknown) => {
+    const message = `${what} was not saved: ${errorText(err)}. The list has been reloaded from the server.`;
+    activity(message, "error");
+    setActionError(message);
+    void loadOrders();
+  };
 
   useEffect(() => {
     let active = true;
@@ -796,7 +906,10 @@ export default function JobOrders({
   };
 
   useEffect(() => {
-    const handleOpenModal = () => setIsCreateModalOpen(true);
+    const handleOpenModal = () => {
+      setFormError("");
+      setIsCreateModalOpen(true);
+    };
     window.addEventListener("open-new-order-modal", handleOpenModal);
     return () => window.removeEventListener("open-new-order-modal", handleOpenModal);
   }, []);
@@ -842,21 +955,33 @@ export default function JobOrders({
     setEditTerms(termsDraft(item.terms));
     // Older orders kept the poster in the website block; saving moves it up.
     setEditPoster(item.posterUrl || item.website?.posterUrl || undefined);
+    setFormError("");
     setIsEditModalOpen(true);
   };
 
   const closeEditModal = () => {
+    if (saving) return;
     setIsEditModalOpen(false);
     setEditingOrder(null);
+    setFormError("");
+  };
+  const openCreateModal = () => {
+    setFormError("");
+    setIsCreateModalOpen(true);
+  };
+  const closeCreateModal = () => {
+    if (saving) return;
+    setIsCreateModalOpen(false);
+    setFormError("");
   };
   const editDialogRef = useModalFocus<HTMLDivElement>(isEditModalOpen, closeEditModal);
-  const createDialogRef = useModalFocus<HTMLDivElement>(isCreateModalOpen, () => setIsCreateModalOpen(false));
+  const createDialogRef = useModalFocus<HTMLDivElement>(isCreateModalOpen, closeCreateModal);
   const confirmDialogRef = useModalFocus<HTMLDivElement>(confirmSubmission !== null, () => setConfirmSubmission(null));
 
-  const handleUpdateOrder = (e: React.FormEvent) => {
+  const handleUpdateOrder = async (e: React.FormEvent) => {
     e.preventDefault();
     const target = editingOrder || selectedOrder;
-    if (!target) return;
+    if (!target || saving) return;
 
     const parsedSkills = editSkills
       .split(",")
@@ -883,14 +1008,21 @@ export default function JobOrders({
     };
     const updated: JobOrderRecord = { ...draft, status: deriveStatus(draft) };
 
-    activity(`Updated job order: ${updated.title} (${updated.client}).`, "success");
-    updateJobOrderAPI(updated.id, updated).catch(() => {});
-    const newOrders = orders.map((ord) => (ord.id === updated.id ? updated : ord));
-    saveOrdersToStorage(newOrders);
-    if (selectedOrder?.id === updated.id) {
-      setSelectedOrder(updated);
+    setSaving(true);
+    setFormError("");
+    try {
+      await updateJobOrderAPI(updated.id, updated);
+    } catch (err) {
+      setFormError(`Could not save your changes: ${errorText(err)}. Nothing was changed; try again.`);
+      setSaving(false);
+      return;
     }
-    closeEditModal();
+    setSaving(false);
+    activity(`Updated job order: ${updated.title} (${updated.client}).`, "success");
+    saveOrdersToStorage(orders.map((ord) => (ord.id === updated.id ? updated : ord)));
+    setSelectedOrder((current) => (current?.id === updated.id ? updated : current));
+    setIsEditModalOpen(false);
+    setEditingOrder(null);
   };
 
   const handleExtendDueDate = (item: JobOrderRecord, days: number) => {
@@ -904,8 +1036,9 @@ export default function JobOrders({
     const nextDue = `${base.getFullYear()}-${String(base.getMonth() + 1).padStart(2, "0")}-${String(base.getDate()).padStart(2, "0")}`;
     const updated: JobOrderRecord = { ...item, dueDate: nextDue };
 
-    activity(`Extended deadline on ${item.title} (${item.client}) by ${days} days.`, "info");
-    updateJobOrderAPI(updated.id, updated).catch(() => {});
+    updateJobOrderAPI(updated.id, updated)
+      .then(() => activity(`Extended deadline on ${item.title} (${item.client}) by ${days} days.`, "info"))
+      .catch((err) => saveFailed(`The new deadline for ${item.title}`, err));
     const newOrders = orders.map((ord) => (ord.id === updated.id ? updated : ord));
     saveOrdersToStorage(newOrders);
     if (selectedOrder?.id === updated.id) {
@@ -917,13 +1050,16 @@ export default function JobOrders({
     const newStatus: JobOrderStatus =
       item.status === "CLOSED" ? deriveStatus({ ...item, status: "OPEN" }) : "CLOSED";
     const updated: JobOrderRecord = { ...item, status: newStatus };
-    activity(
-      newStatus === "CLOSED"
-        ? `Closed job order: ${item.title} (${item.client}).`
-        : `Reopened job order: ${item.title} (${item.client}).`,
-      newStatus === "CLOSED" ? "warn" : "success",
-    );
-    updateJobOrderAPI(updated.id, updated).catch(() => {});
+    updateJobOrderAPI(updated.id, updated)
+      .then(() =>
+        activity(
+          newStatus === "CLOSED"
+            ? `Closed job order: ${item.title} (${item.client}).`
+            : `Reopened job order: ${item.title} (${item.client}).`,
+          newStatus === "CLOSED" ? "warn" : "success",
+        ),
+      )
+      .catch((err) => saveFailed(`${newStatus === "CLOSED" ? "Closing" : "Reopening"} ${item.title}`, err));
     const newOrders = orders.map((ord) => (ord.id === updated.id ? updated : ord));
     saveOrdersToStorage(newOrders);
     if (selectedOrder?.id === updated.id) {
@@ -942,7 +1078,9 @@ export default function JobOrders({
       fulfilledCount: submittedIds.length,
     };
     const updatedOrder: JobOrderRecord = { ...draft, status: deriveStatus(draft) };
-    updateJobOrderAPI(order.id, updatedOrder).catch(() => {});
+    updateJobOrderAPI(order.id, updatedOrder).catch((err) =>
+      saveFailed(`The submitted count on ${order.title}`, err),
+    );
     saveOrdersToStorage(orders.map((ord) => (ord.id === order.id ? updatedOrder : ord)));
     if (selectedOrder?.id === order.id) setSelectedOrder(updatedOrder);
   };
@@ -1021,9 +1159,9 @@ export default function JobOrders({
     !newPoster && "job poster",
   ].filter((item): item is string => Boolean(item));
 
-  const handleCreateOrder = (e: React.FormEvent) => {
+  const handleCreateOrder = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!designationRole.trim() || !selectedClient || !destinationCountry || !newPoster) return;
+    if (!designationRole.trim() || !selectedClient || !destinationCountry || !newPoster || saving) return;
 
     const uniqueNum = Math.floor(100 + Math.random() * 900);
     const id = `ORD-${uniqueNum}-${Date.now().toString().slice(-4)}`;
@@ -1055,8 +1193,17 @@ export default function JobOrders({
       posterUrl: newPoster,
     };
 
+    setSaving(true);
+    setFormError("");
+    try {
+      await createJobOrderAPI(newRecord);
+    } catch (err) {
+      setFormError(`Could not create the order: ${errorText(err)}. Your entries are still here; try again.`);
+      setSaving(false);
+      return;
+    }
+    setSaving(false);
     activity(`Created job order: ${newRecord.title} (${newRecord.client}) — ${newRecord.headcount} seat${newRecord.headcount === 1 ? "" : "s"}.`, "success");
-    createJobOrderAPI(newRecord).catch(() => {});
     saveOrdersToStorage([newRecord, ...orders]);
     setIsCreateModalOpen(false);
 
@@ -1077,16 +1224,22 @@ export default function JobOrders({
     setNewPoster(undefined);
   };
 
-  const handleDeleteOrder = (id: string) => {
+  const handleDeleteOrder = async (id: string) => {
     const target = orders.find((o) => o.id === id);
     const label = target ? `"${target.title}" (${id})` : id;
-    if (typeof window !== "undefined" && !window.confirm(`Delete job order ${label}? This cannot be undone.`)) {
-      setActiveMenuId(null);
-      return;
-    }
+    setActiveMenuId(null);
+    const confirmed = await confirmDialog({
+      title: "Delete this job order?",
+      message: `${label} will be removed for everyone. This cannot be undone.`,
+      confirmLabel: "Delete",
+      danger: true,
+    });
+    if (!confirmed) return;
 
-    activity(`Deleted job order: ${target ? `${target.title} (${target.client})` : id}.`, "warn");
-    deleteJobOrderAPI(id).catch(() => {});
+    const name = target ? `${target.title} (${target.client})` : id;
+    deleteJobOrderAPI(id)
+      .then(() => activity(`Deleted job order: ${name}.`, "warn"))
+      .catch((err) => saveFailed(`Deleting ${target ? target.title : id}`, err));
     const updated = orders.filter((o) => o.id !== id);
     saveOrdersToStorage(updated);
     if (selectedOrder?.id === id) {
@@ -1146,11 +1299,17 @@ export default function JobOrders({
     return counts;
   }, [selectedOrder, dbCandidates]);
 
-  const matchedCandidateResults = useMemo(() => {
+  // Every candidate, best first, whatever the list below is filtered or sorted
+  // by. The tiles and chip counts read this so they do not move with the view.
+  const rankedMatchResults = useMemo(() => {
     if (!selectedOrder) return [];
-    if (dbCandidates.length === 0) return [];
+    return dbCandidates
+      .map((cand) => calculateCandidateMatch(selectedOrder, cand))
+      .sort((a, b) => b.matchScore - a.matchScore);
+  }, [selectedOrder, dbCandidates]);
 
-    let results = dbCandidates.map((cand) => calculateCandidateMatch(selectedOrder, cand));
+  const matchedCandidateResults = useMemo(() => {
+    let results = [...rankedMatchResults];
 
     if (matchFilter === "TOP") {
       results = results.filter((r) => r.matchScore >= 65);
@@ -1184,7 +1343,7 @@ export default function JobOrders({
     }
 
     return results;
-  }, [selectedOrder, dbCandidates, matchFilter, matchSort, activeSkillFilter, skillMode]);
+  }, [rankedMatchResults, matchFilter, matchSort, activeSkillFilter, skillMode]);
 
   const handleCopyShortlistSummary = () => {
     if (!selectedOrder) return;
@@ -1193,7 +1352,7 @@ export default function JobOrders({
       .map((cand) => calculateCandidateMatch(selectedOrder, cand))
       .filter((r) => r.isSubmitted);
     let summaryText = `📋 EXECUTIVE SHORTLIST SUMMARY: ${selectedOrder.title} (${selectedOrder.client})\n`;
-    summaryText += `Requisition ID: ${selectedOrder.id} | Headcount: ${selectedOrder.headcount} | Budget: ₹${formatSalary(selectedOrder.salary)}\n`;
+    summaryText += `Requisition ID: ${selectedOrder.id} | Headcount: ${selectedOrder.headcount} | Budget: ${displaySalary(selectedOrder.salary)}\n`;
     summaryText += `Required Skills: ${selectedOrder.skills.join(", ")}\n`;
     summaryText += `--------------------------------------------------\n`;
 
@@ -1245,7 +1404,7 @@ export default function JobOrders({
     ])).map((value) => ({ value, label: value }));
 
     return (
-      <div className="cm-overlay active" onClick={closeEditModal}>
+      <div className="cm-overlay active">
         <div
           ref={editDialogRef}
           className="cm-dialog sh-modal"
@@ -1264,7 +1423,7 @@ export default function JobOrders({
                 </p>
               )}
             </div>
-            <button className="sh-modal-close" onClick={closeEditModal} aria-label="Close">
+            <button type="button" className="sh-modal-close" onClick={closeEditModal} disabled={saving} aria-label="Close">
               <X size={18} />
             </button>
           </div>
@@ -1458,11 +1617,17 @@ export default function JobOrders({
             </div>
 
             <div className="modal-footer">
-              <button type="button" className="modal-cancel-btn" onClick={closeEditModal}>
+              {formError && (
+                <p className="sh-form-error jo-form-error" role="alert">
+                  <AlertTriangle size={14} />
+                  <span>{formError}</span>
+                </p>
+              )}
+              <button type="button" className="modal-cancel-btn" onClick={closeEditModal} disabled={saving}>
                 Cancel
               </button>
-              <button type="submit" className="modal-submit-btn" disabled={posterUploading}>
-                Save changes
+              <button type="submit" className="modal-submit-btn" disabled={posterUploading || saving}>
+                {saving ? "Saving…" : "Save changes"}
               </button>
             </div>
           </form>
@@ -1470,6 +1635,27 @@ export default function JobOrders({
       </div>
     );
   }
+
+  // One place for what went wrong: a change the server refused, or a list that
+  // is only the copy saved in this browser.
+  const actionBanner = (actionError || (loadError && orders.length > 0)) ? (
+    <p className="be-banner jo-banner" role="alert">
+      <AlertTriangle size={15} />
+      <span>
+        {actionError ||
+          `Could not reach the server (${loadError}). These are the orders last saved in this browser and may be out of date.`}
+      </span>
+      {actionError ? (
+        <button type="button" className="jo-banner-btn" onClick={() => setActionError("")}>
+          Dismiss
+        </button>
+      ) : (
+        <button type="button" className="jo-banner-btn" onClick={retryLoad} disabled={ordersLoading}>
+          {ordersLoading ? "Retrying…" : "Retry"}
+        </button>
+      )}
+    </p>
+  ) : null;
 
   // -------------------------------------------------------------
   // RENDER DETAILED VIEW IF AN ORDER IS SELECTED
@@ -1633,7 +1819,7 @@ export default function JobOrders({
                 </span>
               </div>
               <span className="mc-track">
-                <span className="mc-track-fill" style={{ width: `${(res.skillScore / 50) * 100}%` }} />
+                <span className="mc-track-fill" style={{ width: `${Math.min(100, (res.skillScore / MATCH_MAX.skill) * 100)}%` }} />
               </span>
             </div>
 
@@ -1645,7 +1831,7 @@ export default function JobOrders({
                 </span>
               </div>
               <span className="mc-track">
-                <span className="mc-track-fill" style={{ width: `${(res.roleScore / 25) * 100}%` }} />
+                <span className="mc-track-fill" style={{ width: `${Math.min(100, (res.roleScore / MATCH_MAX.role) * 100)}%` }} />
               </span>
             </div>
 
@@ -1657,7 +1843,7 @@ export default function JobOrders({
                 </span>
               </div>
               <span className="mc-track">
-                <span className="mc-track-fill" style={{ width: `${(res.expScore / 25) * 100}%` }} />
+                <span className="mc-track-fill" style={{ width: `${Math.min(100, (res.expScore / MATCH_MAX.exp) * 100)}%` }} />
               </span>
             </div>
           </div>
@@ -1728,7 +1914,8 @@ export default function JobOrders({
 
     const detailStatus = deriveStatus(selectedOrder);
     const dueMeta = getDueMeta(selectedOrder.dueDate);
-    const strongMatches = matchedCandidateResults.filter((r) => r.matchScore >= 65).length;
+    const topMatch = rankedMatchResults[0];
+    const strongMatches = rankedMatchResults.filter((r) => r.matchScore >= 65).length;
     const submittedCount = dbCandidates.filter((c) => mappedOrderOf(c) === selectedOrder.id).length;
 
     return (
@@ -1783,6 +1970,8 @@ export default function JobOrders({
           </button>
         </div>
 
+        {actionBanner}
+
         {dueMeta.overdue && selectedOrder.status !== "CLOSED" && (
           <div className="jod-alert">
             <div className="jod-alert-text">
@@ -1817,7 +2006,7 @@ export default function JobOrders({
             <div className="jod-identity">
               <div className="jod-badges">
                 <span className="jod-ref">{selectedOrder.id}</span>
-                <span className="jod-badge is-status">{detailStatus}</span>
+                <span className="jod-badge is-status">{STATUS_LABEL[detailStatus]}</span>
                 <span
                   className="jod-badge"
                   style={{ background: dueMeta.bg, color: dueMeta.color, borderColor: dueMeta.border }}
@@ -1850,7 +2039,7 @@ export default function JobOrders({
                   <CheckCircle size={14} />
                   <span>{selectedOrder.status === "CLOSED" ? "Reopen order" : "Close order"}</span>
                 </button>
-                <button className="jod-btn is-danger" onClick={() => handleDeleteOrder(selectedOrder.id)}>
+                <button className="jod-btn is-danger" onClick={() => void handleDeleteOrder(selectedOrder.id)}>
                   <Trash2 size={14} />
                   <span>Delete</span>
                 </button>
@@ -1924,7 +2113,7 @@ export default function JobOrders({
 
             <div className="jod-spec">
               <dt>Expected salary</dt>
-              <dd>₹ {formatSalary(selectedOrder.salary)}</dd>
+              <dd>{displaySalary(selectedOrder.salary)}</dd>
             </div>
 
             <div className="jod-spec">
@@ -1962,11 +2151,27 @@ export default function JobOrders({
           }
         />
 
-        <div className="jod-matches">
+        <div className="jod-keyword-bar">
+          <button
+            type="button"
+            className={`jod-btn ui-disclosure-toggle ${keywordOpen ? "is-open" : ""}`}
+            aria-expanded={keywordOpen}
+            aria-controls="jod-keyword-view"
+            onClick={() => setKeywordOpen((value) => !value)}
+            title="A second ranking by keyword overlap with the order's skills and role"
+          >
+            <Users size={14} />
+            <span>Quick keyword view</span>
+            <ChevronDown size={14} className="ui-disclosure-caret" aria-hidden="true" />
+          </button>
+        </div>
+
+        {keywordOpen && (
+        <div className="jod-matches ui-disclosure-drop" id="jod-keyword-view">
           <div className="jod-section-head">
             <h2 className="jod-section-title">
               <Users size={19} />
-              Candidate matches
+              Quick keyword view
             </h2>
             <span className="jod-section-count">
               {formatInt(matchedCandidateResults.length)} of {formatInt(dbCandidates.length)} profiles shown
@@ -1975,11 +2180,11 @@ export default function JobOrders({
 
           <div className="stat-tiles">
             <StatTile
-              tone={scoreTone(matchedCandidateResults[0]?.matchScore ?? 0)}
+              tone={scoreTone(topMatch?.matchScore ?? 0)}
               icon={Target}
               label="Top match"
-              value={`${matchedCandidateResults[0]?.matchScore ?? 0}%`}
-              note={matchedCandidateResults[0]?.candidate.profile?.full_name || "No candidates evaluated"}
+              value={`${topMatch?.matchScore ?? 0}%`}
+              note={topMatch ? topMatch.candidate.profile?.full_name || "Unnamed candidate" : "No candidates evaluated"}
             />
             <StatTile
               tone="blue"
@@ -1987,20 +2192,6 @@ export default function JobOrders({
               label="Strong fits (65%+)"
               value={formatInt(strongMatches)}
               note={`out of ${formatInt(dbCandidates.length)} profile${dbCandidates.length === 1 ? "" : "s"} evaluated`}
-            />
-            <StatTile
-              tone="green"
-              icon={Send}
-              label="Submitted"
-              value={formatInt(submittedCount)}
-              note={`${formatInt(totalHead)} seat${totalHead === 1 ? "" : "s"} on this order`}
-            />
-            <StatTile
-              tone={submittedCount >= totalHead ? "green" : "slate"}
-              icon={CheckCircle}
-              label="Seats open"
-              value={formatInt(Math.max(0, totalHead - submittedCount))}
-              note="Still to be filled with submissions"
             />
           </div>
 
@@ -2010,8 +2201,8 @@ export default function JobOrders({
                 <SlidersHorizontal size={14} /> FILTER
               </span>
               {([
-                { id: "ALL", label: "All matches", count: matchedCandidateResults.length },
-                { id: "TOP", label: "Strong fits", count: dbCandidates.length > 0 ? strongMatches : 0 },
+                { id: "ALL", label: "All matches", count: rankedMatchResults.length },
+                { id: "TOP", label: "Strong fits", count: strongMatches },
                 { id: "SUBMITTED", label: "Submitted", count: submittedCount },
                 { id: "ROLE", label: "Role aligned", count: null },
               ] as const).map((tab) => (
@@ -2150,7 +2341,7 @@ export default function JobOrders({
                 </p>
                 <span>
                   {dbCandidates.length === 0
-                    ? "Run the inbox poller to ingest resumes — matches will appear here automatically."
+                    ? "Matches appear here once candidate resumes have been received and read."
                     : activeSkillFilter.length > 1 && skillMode === "ALL"
                       ? "Switch the skill filter to “Any of these” to see who covers part of the requirement."
                       : "Try switching back to “All matches”, or widen the required skills on this order."}
@@ -2173,6 +2364,7 @@ export default function JobOrders({
             )}
           </div>
         </div>
+        )}
 
         {renderEditModal()}
       </div>
@@ -2192,7 +2384,7 @@ export default function JobOrders({
               type="text"
               aria-label="Search job orders"
               className="search-input"
-              placeholder="Search by job title or required skills..."
+              placeholder="Search by title, client, country, skill or order ID"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
             />
@@ -2207,7 +2399,7 @@ export default function JobOrders({
             )}
           </div>
 
-          <button className="btn-new-client" onClick={() => setIsCreateModalOpen(true)}>
+          <button className="btn-new-client" onClick={openCreateModal}>
             <Plus size={16} />
             <span>Create New Order</span>
           </button>
@@ -2232,7 +2424,7 @@ export default function JobOrders({
                 onClick={() => setStatusFilter(st)}
                 aria-pressed={isActive}
               >
-                {st === "ALL" ? "All orders" : st === "OVERDUE" ? "Overdue" : st}
+                {st === "ALL" ? "All orders" : st === "OVERDUE" ? "Overdue" : STATUS_LABEL[st]}
                 <span className="jo-chip-count">{count}</span>
               </button>
             );
@@ -2261,6 +2453,8 @@ export default function JobOrders({
           </div>
         </div>
       </section>
+
+      {actionBanner}
 
       {!ordersLoading && filteredOrders.length > 0 && (
         <section className="ds-panel jo-register" aria-label="Job orders">
@@ -2314,7 +2508,7 @@ export default function JobOrders({
                       <td>
                         <span className={`ds-status is-${statusTone}`}>
                           <i aria-hidden="true" />
-                          {isLate ? "Overdue" : rowStatus.replace("IN PROGRESS", "In progress")}
+                          {isLate ? "Overdue" : STATUS_LABEL[rowStatus]}
                         </span>
                       </td>
                       <td>{formatSalary(item.salary)}</td>
@@ -2334,39 +2528,13 @@ export default function JobOrders({
                       </td>
                       <td className="is-actions" onClick={(event) => event.stopPropagation()}>
                         <div className="jo-actions">
-                          <button
-                            type="button"
-                            className="jo-icon-btn"
-                            onClick={() => openEditModal(item)}
-                            title="Edit this job order"
-                            aria-label={`Edit ${item.title}`}
-                          >
-                            <Pencil size={14} />
-                          </button>
-                          <div className="jo-menu-wrap">
-                            <button
-                              type="button"
-                              className="jo-icon-btn"
-                              onClick={() => setActiveMenuId((prev) => (prev === item.id ? null : item.id))}
-                              aria-label={`Actions for ${item.title}`}
-                            >
-                              <MoreVertical size={15} />
-                            </button>
-                            {activeMenuId === item.id && (
-                              <div className="sourcing-dropdown-menu">
-                                <button type="button" className="dropdown-item" onClick={() => openEditModal(item)}>
-                                  <Pencil size={14} /><span>Edit</span>
-                                </button>
-                                <button type="button" className="dropdown-item" onClick={() => handleToggleCloseOrder(item)}>
-                                  <CheckCircle size={14} />
-                                  <span>{item.status === "CLOSED" ? "Reopen order" : "Close order"}</span>
-                                </button>
-                                <button type="button" className="dropdown-item danger" onClick={() => handleDeleteOrder(item.id)}>
-                                  <Trash2 size={14} /><span>Delete</span>
-                                </button>
-                              </div>
-                            )}
-                          </div>
+                          <OrderRowMenu
+                            title={item.title}
+                            closed={item.status === "CLOSED"}
+                            onEdit={() => openEditModal(item)}
+                            onToggleClose={() => handleToggleCloseOrder(item)}
+                            onDelete={() => void handleDeleteOrder(item.id)}
+                          />
                         </div>
                       </td>
                     </tr>
@@ -2384,6 +2552,16 @@ export default function JobOrders({
             <Loader2 size={26} className="jo-spinner" />
             <p>Loading job orders…</p>
           </div>
+        ) : loadError && orders.length === 0 ? (
+          <div className="jo-state jo-state-empty" role="alert">
+            <AlertTriangle size={40} strokeWidth={1.5} />
+            <p>Could not load job orders</p>
+            <span>The server did not answer ({loadError}). Check your connection and try again.</span>
+            <button type="button" className="btn-new-client" onClick={retryLoad}>
+              <RotateCcw size={15} />
+              <span>Try again</span>
+            </button>
+          </div>
         ) : filteredOrders.length === 0 ? (
           <div className="jo-state jo-state-empty">
             <Briefcase size={40} strokeWidth={1.5} />
@@ -2394,7 +2572,7 @@ export default function JobOrders({
                 : "Clear the search box or pick a different status filter."}
             </span>
             {orders.length === 0 ? (
-              <button className="btn-new-client" onClick={() => setIsCreateModalOpen(true)}>
+              <button className="btn-new-client" onClick={openCreateModal}>
                 <Plus size={16} />
                 <span>Create New Order</span>
               </button>
@@ -2455,7 +2633,7 @@ export default function JobOrders({
                         </span>
                       )}
                       <span className="jo-sep" aria-hidden="true" />
-                      <span className="jo-status">{isLate ? "OVERDUE" : cardStatus}</span>
+                      <span className="jo-status">{isLate ? "Overdue" : STATUS_LABEL[cardStatus]}</span>
                     </div>
                   </div>
 
@@ -2516,7 +2694,7 @@ export default function JobOrders({
                               className="dropdown-item danger"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                handleDeleteOrder(item.id);
+                                void handleDeleteOrder(item.id);
                               }}
                             >
                               <Trash2 size={14} />
@@ -2637,7 +2815,7 @@ export default function JobOrders({
       {renderEditModal()}
 
       {isCreateModalOpen && (
-        <div className="cm-overlay active" onClick={() => setIsCreateModalOpen(false)}>
+        <div className="cm-overlay active">
           <div
             ref={createDialogRef}
             className="cm-dialog sh-modal"
@@ -2654,7 +2832,7 @@ export default function JobOrders({
                   Raise a requisition for an associate or client — candidates are matched to it automatically.
                 </p>
               </div>
-              <button className="sh-modal-close" onClick={() => setIsCreateModalOpen(false)} aria-label="Close">
+              <button type="button" className="sh-modal-close" onClick={closeCreateModal} disabled={saving} aria-label="Close">
                 <X size={18} />
               </button>
             </div>
@@ -2825,7 +3003,12 @@ export default function JobOrders({
               </div>
 
               <div className="modal-footer">
-                {createMissing.length > 0 && (
+                {formError ? (
+                  <p className="sh-form-error jo-form-error" role="alert">
+                    <AlertTriangle size={14} />
+                    <span>{formError}</span>
+                  </p>
+                ) : createMissing.length > 0 && (
                   <span className="jo-missing" aria-live="polite">
                     Still needed: {createMissing.join(", ")}
                   </span>
@@ -2833,16 +3016,17 @@ export default function JobOrders({
                 <button
                   type="button"
                   className="modal-cancel-btn"
-                  onClick={() => setIsCreateModalOpen(false)}
+                  onClick={closeCreateModal}
+                  disabled={saving}
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
                   className="modal-submit-btn"
-                  disabled={createMissing.length > 0 || posterUploading}
+                  disabled={createMissing.length > 0 || posterUploading || saving}
                 >
-                  Create order
+                  {saving ? "Creating…" : "Create order"}
                 </button>
               </div>
             </form>

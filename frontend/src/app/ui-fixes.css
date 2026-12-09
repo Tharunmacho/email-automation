@@ -1,0 +1,15 @@
+/* Shared confirm dialog (components/ui/ConfirmDialog.tsx). */
+.ui-confirm-overlay { z-index: 4000; }
+.ui-confirm .modal-header { border-bottom: 0; }
+.ui-confirm .modal-subtitle { margin-top: .35rem; line-height: 1.5; }
+.modal-submit-btn.is-danger { border-color: var(--danger, #c0392b); background: var(--danger, #c0392b); color: #fff; }
+.modal-submit-btn.is-danger:hover { filter: brightness(.94); }
+
+/* A form kept behind its button until asked for (the "Edit attendance" pattern). */
+.ui-disclosure-toggle { display: inline-flex; align-items: center; gap: .45rem; }
+.ui-disclosure-toggle.is-open { border-color: var(--primary); color: var(--primary); }
+.ui-disclosure-caret { transition: transform .2s; }
+.ui-disclosure-toggle.is-open .ui-disclosure-caret { transform: rotate(180deg); }
+.ui-disclosure-drop { animation: ui-disclosure-drop .18s ease-out; }
+@keyframes ui-disclosure-drop { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .ui-disclosure-drop { animation: none; } .ui-disclosure-caret { transition: none; } }

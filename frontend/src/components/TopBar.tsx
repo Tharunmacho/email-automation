@@ -3,11 +3,12 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
 import Image from "next/image";
-import { AlertTriangle, Camera, CheckCircle2, ChevronDown, LoaderCircle, LogOut, Mail, Menu, Move, ScanLine, Settings, X, ZoomIn } from "lucide-react";
+import { AlertTriangle, Camera, CheckCircle2, ChevronDown, LoaderCircle, LogOut, Menu, Move, ScanLine, Settings, X, ZoomIn } from "lucide-react";
 
 import BrandLogo from "@/components/BrandLogo";
 import CommandSearch from "@/components/CommandSearch";
 import CallbackReminder from "@/components/CallbackReminder";
+import LinkPhoneButton from "@/components/LinkPhoneButton";
 import NotificationBell from "@/components/NotificationBell";
 import { useModalFocus } from "@/components/ui/useModalFocus";
 import { initialsOf } from "@/lib/format";
@@ -108,8 +109,18 @@ export default function TopBar({
     const close = (event: MouseEvent) => {
       if (!profileRef.current?.contains(event.target as Node)) setProfileOpen(false);
     };
+    // Escape closes the menu and hands focus back to the button that opened it.
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== "Escape") return;
+      setProfileOpen(false);
+      profileTriggerRef.current?.focus();
+    };
     document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", close);
+      document.removeEventListener("keydown", onKey);
+    };
   }, [profileOpen]);
 
   const chooseProfilePhoto = (file: File | undefined) => {
@@ -235,9 +246,7 @@ export default function TopBar({
           </div>
         )}
 
-        {onNavigate && (user.pages ? user.pages.includes("sourcing") : user.role !== "staff") && (
-          <button type="button" className="topbar-icon-btn topbar-mail" aria-label="Open sourcing hub" onClick={() => onNavigate("sourcing")}><Mail size={17} strokeWidth={1.5} /></button>
-        )}
+        <LinkPhoneButton userId={user.id} />
         <CallbackReminder
           nonce={realtimeNonce}
           onOpenCandidate={onOpenCandidate}

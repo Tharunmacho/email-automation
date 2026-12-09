@@ -1,0 +1,47 @@
+/* Sourcing Hub: the Status column is gone (every partner was "Active"), so the
+   register needs less width and its six remaining tracks are re-divided. */
+.ds-table.sh-table {
+  min-width: 1040px;
+}
+
+.ds-table.sh-table th:nth-child(1) { width: 24%; }
+.ds-table.sh-table th:nth-child(2) { width: 20%; }
+.ds-table.sh-table th:nth-child(3) { width: 15%; }
+.ds-table.sh-table th:nth-child(4) { width: 21%; }
+.ds-table.sh-table th:nth-child(5) { width: 13%; }
+.ds-table.sh-table th:nth-child(6) { width: 7%; }
+
+/* Data management: the add forms for suppression numbers, branches and
+   holidays now live in a compact dialog, where their fields stack. */
+.dm-dialog .dm-dialog-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.dm-dialog .dm-holiday-note,
+.dm-dialog .sh-form-error {
+  margin: 0;
+}
+
+/* A checkbox inside an editor lines up with the field labels beside it. */
+.dm-dialog .ui-check {
+  margin-left: -0.55rem;
+}
+
+/* The holidays list while it is being fetched. */
+.dm-inline-loading {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 1rem 0.25rem;
+  color: var(--text-muted);
+  font-size: 0.82rem;
+}
+
+.dm-inline-loading .app-boot-spinner {
+  width: 18px;
+  height: 18px;
+  border-width: 2px;
+}

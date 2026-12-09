@@ -1,0 +1,27 @@
+/* Attendance + payroll structure fixes. Loaded after globals.css and ui-fixes.css. */
+
+/* A filled (primary) disclosure button keeps its own colours when open; only
+   the caret turns. `is-open` from ui-fixes.css would recolour its text. */
+.ui-disclosure-toggle.is-expanded .ui-disclosure-caret { transform: rotate(180deg); }
+
+/* Payroll section head: count and action sit together on the right. */
+.payroll-section-head > .payroll-head-actions { flex: none; flex-wrap: wrap; justify-content: flex-end; gap: .6rem; }
+.payroll-claim-form { margin-top: .9rem; }
+
+/* Details row: the override form opens from this button. */
+.payroll-override-toggle { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; margin-top: .75rem; }
+
+/* A payroll table inside a dialog is a short list, not the wide monthly run:
+   it fits the dialog instead of scrolling sideways. */
+.modal-container .payroll-table { min-width: 0; }
+.modal-container .payroll-table th,
+.modal-container .payroll-table td { white-space: normal; }
+.modal-container .payroll-table .is-num { white-space: nowrap; }
+
+/* Reject-with-reason dialog. */
+.attendance-reject-reason { display: grid; gap: .4rem; color: var(--text-main); font-size: .78rem; font-weight: 600; }
+.attendance-reject-reason textarea { width: 100%; min-width: 0; resize: vertical; }
+
+/* The close button stays at the top right of the edit panel's head. */
+.attendance-page .attendance-edit-drop > .ds-panel-head { flex-wrap: nowrap; align-items: flex-start; }
+.attendance-edit-drop > .ds-panel-head > .modal-close { flex: none; }

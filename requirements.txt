@@ -39,6 +39,8 @@ uvicorn[standard]==0.34.0
 # Multipart bodies: POST /candidates/{id}/resume takes the résumé as an upload.
 # FastAPI raises at import time without it, so it is a hard dependency now.
 python-multipart>=0.0.9
+# Draws the "Link phone" QR (POST /api/mobile/pairing). Pure Python, no image libraries.
+segno>=1.6
 
 # ---- Background jobs (extension seam) ----
 celery>=5.4

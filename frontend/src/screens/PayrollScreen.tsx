@@ -44,6 +44,9 @@ const money = new Intl.NumberFormat("en-IN", {
   maximumFractionDigits: 0,
 });
 
+/** The one name for a payroll row that is not marked paid yet (status "draft"). */
+const UNPAID_LABEL = "Awaiting payment";
+
 function currentMonth(): string {
   const now = new Date();
   return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
@@ -67,6 +70,8 @@ export default function PayrollScreen({ user, onToast }: Props) {
   const [statusFilter, setStatusFilter] = useState<"all" | "review" | "paid">("all");
   const [query, setQuery] = useState("");
   const [expandedId, setExpandedId] = useState("");
+  /** The override form of the one open Details row; shut again with every row change. */
+  const [overrideOpen, setOverrideOpen] = useState(false);
   const [logKey, setLogKey] = useState(0);
   const [payslipFor, setPayslipFor] = useState<PayrollRow | null>(null);
   const [incentiveFor, setIncentiveFor] = useState<PayrollRow | null>(null);
@@ -259,7 +264,7 @@ export default function PayrollScreen({ user, onToast }: Props) {
               <div className="ds-tabs" role="tablist" aria-label="Filter by payment status">
                 {([
                   ["all", "All", visibleItems.length],
-                  ["review", "Awaiting payment", visibleItems.length - totals.paid],
+                  ["review", UNPAID_LABEL, visibleItems.length - totals.paid],
                   ["paid", "Paid", totals.paid],
                 ] as const).map(([id, label, count]) => (
                   <button key={id} type="button" role="tab" aria-selected={statusFilter === id} className={`ds-tab ${statusFilter === id ? "is-on" : ""}`} onClick={() => setStatusFilter(id)}>
@@ -312,7 +317,7 @@ export default function PayrollScreen({ user, onToast }: Props) {
                             <td>
                               <span className={`payroll-state ${paid ? "is-paid" : "is-review"}`}>
                                 {paid ? <CheckCircle2 size={13} /> : <Clock3 size={13} />}
-                                {paid ? "Paid" : "To review"}
+                                {paid ? "Paid" : UNPAID_LABEL}
                               </span>
                             </td>
                             <td className="is-actions">
@@ -325,11 +330,11 @@ export default function PayrollScreen({ user, onToast }: Props) {
                                   <Gift size={15} /> Incentive{row.incentive_amount > 0 ? ` · ${money.format(row.incentive_amount)}` : ""}
                                 </button>
                                 {payroll.payslips_available && (
-                                  <button type="button" className="payroll-expand-btn" onClick={() => setPayslipFor(row)} title="Enter the payment date and incentives, then download the payslip (PDF)">
+                                  <button type="button" className="payroll-expand-btn" onClick={() => setPayslipFor(row)} title="Enter the payment date, then download the payslip (PDF)">
                                     <Download size={15} /> Payslip
                                   </button>
                                 )}
-                                <button type="button" className="payroll-expand-btn" aria-expanded={open} onClick={() => setExpandedId(open ? "" : row.employee_id)}>
+                                <button type="button" className="payroll-expand-btn" aria-expanded={open} onClick={() => { setExpandedId(open ? "" : row.employee_id); setOverrideOpen(false); }}>
                                   Details <ChevronDown size={15} />
                                 </button>
                               </div>
@@ -341,14 +346,26 @@ export default function PayrollScreen({ user, onToast }: Props) {
                                 <PayrollBreakdown row={row} />
                                 <SalarySetting key={`${row.employee_id}:${row.monthly_salary}`} row={row} busy={busy} onSave={savePolicy} />
                                 {payroll.can_override && (
-                                  <NetPayableOverrideForm
-                                    key={`${row.employee_id}:${row.total_payable}`}
-                                    row={row}
-                                    year={year}
-                                    month={month}
-                                    onToast={onToast}
-                                    onSaved={() => { setLogKey((key) => key + 1); void load(); }}
-                                  />
+                                  <>
+                                    <div className="payroll-override-toggle">
+                                      <button type="button" className="payroll-expand-btn" aria-expanded={overrideOpen} aria-controls="payroll-override-form" onClick={() => setOverrideOpen((value) => !value)}>
+                                        Override net payable <ChevronDown size={15} aria-hidden="true" />
+                                      </button>
+                                      {row.net_payable_overridden && <span className="payroll-extras-sub">Currently overridden to {money.format(row.total_payable)}</span>}
+                                    </div>
+                                    {overrideOpen && (
+                                      <div className="ui-disclosure-drop" id="payroll-override-form">
+                                        <NetPayableOverrideForm
+                                          key={`${row.employee_id}:${row.total_payable}`}
+                                          row={row}
+                                          year={year}
+                                          month={month}
+                                          onToast={onToast}
+                                          onSaved={() => { setOverrideOpen(false); setLogKey((key) => key + 1); void load(); }}
+                                        />
+                                      </div>
+                                    )}
+                                  </>
                                 )}
                               </td>
                             </tr>
@@ -426,7 +443,7 @@ function EmployeePayCard({ row, busy, canManage, payslipHref, onSave, onTogglePa
         </div>
         <span className={`payroll-state ${paid ? "is-paid" : "is-review"}`}>
           {paid ? <CheckCircle2 size={14} /> : <Clock3 size={14} />}
-          {paid ? "Paid" : "Ready for review"}
+          {paid ? "Paid" : UNPAID_LABEL}
         </span>
       </header>
 

@@ -1,0 +1,48 @@
+/* Candidate screens: small structural fixes. Loaded after globals.css. */
+
+/* Candidate editor: a section with no entries is one compact row (title, "None
+   recorded", its add button) instead of a full card around nothing. */
+.cedit-card.is-empty {
+  padding-top: 0.7rem;
+  padding-bottom: 0.7rem;
+}
+
+.cedit-card.is-empty .cedit-card-head {
+  margin-bottom: 0;
+}
+
+.cedit-card-none {
+  font-size: 0.76rem;
+  color: var(--dash-muted);
+}
+
+/* Add candidate: the second submit, at the foot of the form. */
+.cupload-submit-row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 16px;
+}
+
+.cupload-submit-error {
+  color: var(--error-ink);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.cupload .cscreen-error[hidden] {
+  display: none;
+}
+
+/* Mapped Candidates: a refresh that failed while the last list is still shown. */
+.map-refresh-error {
+  align-items: center;
+  margin: 0.75rem 0;
+}
+
+.map-refresh-error > span {
+  flex: 1;
+  min-width: 0;
+}

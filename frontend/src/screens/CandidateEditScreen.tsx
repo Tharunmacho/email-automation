@@ -3,6 +3,7 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { ArrowLeft, CheckCircle2, Plus, RotateCcw, Save, Trash2 } from "lucide-react";
 
+import { confirmDialog } from "@/components/ui/ConfirmDialog";
 import MultiSelect from "@/components/ui/MultiSelect";
 import { listCountriesAPI, type CountryRow } from "@/lib/api";
 import {
@@ -66,13 +67,31 @@ function SectionCard({
   title,
   onAdd,
   addLabel,
+  empty = false,
   children,
 }: {
   title: string;
   onAdd?: () => void;
   addLabel?: string;
-  children: React.ReactNode;
+  /** Nothing recorded yet: draw the heading and its add button, not an empty card. */
+  empty?: boolean;
+  children?: React.ReactNode;
 }) {
+  if (empty) {
+    return (
+      <section className="cedit-card is-empty">
+        <div className="cedit-card-head">
+          <h3 className="cedit-card-title">{title}</h3>
+          <span className="cedit-card-none">None recorded</span>
+          {onAdd && (
+            <button type="button" className="cedit-add" onClick={onAdd}>
+              <Plus size={14} /> {addLabel ?? "Add"}
+            </button>
+          )}
+        </div>
+      </section>
+    );
+  }
   return (
     <section className="cedit-card">
       <div className="cedit-card-head">
@@ -180,8 +199,18 @@ export default function CandidateEditScreen({
   const updateAnswer = (index: number, patch: Partial<EditableJobAnswer>) =>
     set("job_answers", updateAt(state.job_answers, index, patch));
 
-  const handleBack = () => {
-    if (dirty && !confirm("Discard the unsaved changes on this profile?")) return;
+  const handleBack = async () => {
+    if (
+      dirty &&
+      !(await confirmDialog({
+        title: "Discard changes?",
+        message: "The unsaved changes on this profile will be lost.",
+        confirmLabel: "Discard",
+        cancelLabel: "Keep editing",
+        danger: true,
+      }))
+    )
+      return;
     onBack();
   };
 
@@ -190,13 +219,11 @@ export default function CandidateEditScreen({
   return (
     <div className="cscreen" style={{ animation: "fadeIn 0.3s ease" }}>
       <div className="cscreen-topbar">
-        <button type="button" className="jod-back" onClick={handleBack} title={backLabel}>
+        <button type="button" className="jod-back" onClick={() => void handleBack()} title={backLabel}>
           <ArrowLeft size={15} /> {backLabel}
         </button>
 
         <div className="cscreen-topbar-actions">
-          {dirty && <span className="cedit-dirty">Unsaved changes</span>}
-
           {/* Held shut while the form is dirty: verifying is a statement about
               the stored record, and what is on screen is not it yet. */}
           {/* Shown when onVerify is passed; hidden in StaffScreen view */}
@@ -220,10 +247,8 @@ export default function CandidateEditScreen({
               {verifying ? "Updating…" : isVerified ? "Unverify candidate" : "Verify profile"}
             </button>
           )}
-
-          <button type="button" className="cscreen-btn is-primary" onClick={handleSave} disabled={saving}>
-            <Save size={15} /> {saving ? "Saving…" : "Save changes"}
-          </button>
+          {/* Saving lives in the footer, which stays pinned to the bottom of the
+              screen; a second Save up here was the same button twice. */}
         </div>
       </div>
 
@@ -234,7 +259,7 @@ export default function CandidateEditScreen({
         <div>
           <h2 className="cprof-name">Editing {state.full_name || "candidate"}</h2>
           <p className="cprof-meta">
-            Changes are written to MongoDB Atlas when you save. Nothing is stored until then.
+            Nothing changes on the candidate&rsquo;s record until you press &ldquo;Save changes&rdquo;.
           </p>
         </div>
       </header>
@@ -355,8 +380,9 @@ export default function CandidateEditScreen({
           </Field>
 
           <p className="cedit-note">
-            The destination country is what the CV policy reads. Keep it to one country &mdash;
-            &ldquo;Singapore&rdquo;, never &ldquo;GCC&rdquo; or a pair.
+            Pick every country the candidate is open to, first choice first. The first one is
+            their main destination and is what the CV rules read. Choose individual countries
+            &mdash; &ldquo;Singapore&rdquo;, never a region such as &ldquo;GCC&rdquo;.
           </p>
         </SectionCard>
 
@@ -600,12 +626,11 @@ export default function CandidateEditScreen({
 
         <SectionCard
           title="Projects"
+          empty={state.projects.length === 0}
           addLabel="Add project"
           onAdd={() => set("projects", [...state.projects, { name: "", description: "", technologies: "" }])}
         >
-          {state.projects.length === 0 ? (
-            <p className="cedit-note">No projects recorded. Use “Add project” to enter one.</p>
-          ) : (
+          {state.projects.length > 0 && (
             <div className="cedit-rows">
               {state.projects.map((project, index) => (
                 <div key={index} className="cedit-row">
@@ -654,12 +679,11 @@ export default function CandidateEditScreen({
 
         <SectionCard
           title="Achievements"
+          empty={state.achievements.length === 0}
           addLabel="Add item"
           onAdd={() => set("achievements", [...state.achievements, ""])}
         >
-          {state.achievements.length === 0 ? (
-            <p className="cedit-note">No achievements recorded.</p>
-          ) : (
+          {state.achievements.length > 0 && (
             <div className="cedit-list">
               {state.achievements.map((item, index) => (
                 <div key={index} className="cedit-list-row">
@@ -691,12 +715,11 @@ export default function CandidateEditScreen({
 
         <SectionCard
           title="Certifications"
+          empty={state.certifications.length === 0}
           addLabel="Add item"
           onAdd={() => set("certifications", [...state.certifications, ""])}
         >
-          {state.certifications.length === 0 ? (
-            <p className="cedit-note">No certifications recorded.</p>
-          ) : (
+          {state.certifications.length > 0 && (
             <div className="cedit-list">
               {state.certifications.map((item, index) => (
                 <div key={index} className="cedit-list-row">
@@ -732,14 +755,11 @@ export default function CandidateEditScreen({
             goes back to the same path inside additional_info. */}
         <SectionCard
           title="Additional fields"
+          empty={state.extras.length === 0}
           addLabel="Add field"
           onAdd={() => set("extras", [...state.extras, { path: "", label: "", value: "", kind: "text" }])}
         >
-          {state.extras.length === 0 ? (
-            <p className="cedit-note">
-              Nothing extra was extracted. Use “Add field” to record something of your own.
-            </p>
-          ) : (
+          {state.extras.length > 0 && (
             <div className="cedit-list">
               {state.extras.map((extra, index) => (
                 <div key={`${extra.path}-${index}`} className="cedit-extra-row">
@@ -790,10 +810,16 @@ export default function CandidateEditScreen({
           {dirty ? "You have unsaved changes." : "Everything on this screen is saved."}
         </span>
         <div className="cscreen-topbar-actions">
-          <button type="button" className="cscreen-btn" onClick={handleBack}>
+          <button type="button" className="cscreen-btn" onClick={() => void handleBack()}>
             Cancel
           </button>
-          <button type="button" className="cscreen-btn is-primary" onClick={handleSave} disabled={saving}>
+          <button
+            type="button"
+            className="cscreen-btn is-primary"
+            onClick={handleSave}
+            disabled={saving || !dirty}
+            title={!dirty && !saving ? "Nothing has been changed yet" : undefined}
+          >
             <Save size={15} /> {saving ? "Saving…" : "Save changes"}
           </button>
         </div>

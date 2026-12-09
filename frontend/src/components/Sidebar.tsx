@@ -9,6 +9,15 @@ import { navGroupsFor, navPath, type NavId } from "@/lib/nav";
 import { getPaletteServerSnapshot, getPaletteSnapshot, getThemeServerSnapshot, getThemeSnapshot, PALETTES, setPalette, setTheme, subscribeTheme } from "@/lib/theme";
 import type { AuthUser } from "@/lib/api";
 
+/**
+ * Whether the search shortcut is ⌘K (Apple) or Ctrl K (everything else). Read
+ * through an external store so the server and the first client render agree on
+ * "Ctrl K" and the Apple glyph arrives only after hydration.
+ */
+const subscribeNever = () => () => {};
+const isApplePlatform = () => /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+const isApplePlatformOnServer = () => false;
+
 interface SidebarProps {
   activeId: NavId;
   collapsed: boolean;
@@ -52,6 +61,7 @@ const SECTIONS: { label: string; ids: NavId[] }[] = [
 export default function Sidebar({ activeId, collapsed, mobileOpen, user, alerts, onNavigate, onToggleCollapse, onCloseMobile }: SidebarProps) {
   const theme = useSyncExternalStore(subscribeTheme, getThemeSnapshot, getThemeServerSnapshot);
   const palette = useSyncExternalStore(subscribeTheme, getPaletteSnapshot, getPaletteServerSnapshot);
+  const applePlatform = useSyncExternalStore(subscribeNever, isApplePlatform, isApplePlatformOnServer);
   const railRef = useModalFocus<HTMLElement>(mobileOpen, onCloseMobile);
   const sections = useMemo(() => {
     const items = navGroupsFor(user.role, user.pages).flatMap((group) => group.items);
@@ -71,7 +81,7 @@ export default function Sidebar({ activeId, collapsed, mobileOpen, user, alerts,
           <button type="button" className="rail-toggle rail-mobile-close" aria-label="Close navigation" onClick={onCloseMobile}><X size={17} /></button>
         </div>
         <button type="button" className="rail-search" aria-label="Search workspace" onClick={() => { onCloseMobile(); window.dispatchEvent(new Event("placedesk-open-search")); }}>
-          <Search size={14} strokeWidth={1.5} /><span>Search</span><kbd>⌘ K</kbd>
+          <Search size={14} strokeWidth={1.5} /><span>Search</span><kbd>{applePlatform ? "⌘ K" : "Ctrl K"}</kbd>
         </button>
         <div className="rail-scroll">
           {sections.map((section, sectionIndex) => (

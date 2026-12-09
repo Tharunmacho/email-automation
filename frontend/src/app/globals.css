@@ -19045,6 +19045,14 @@ a.um-phone:hover {
 .attendance-rate > span { display: block; width: 100%; height: 6px; overflow: hidden; border-radius: 999px; background: var(--border-main); }
 .attendance-rate > span i { display: block; height: 100%; border-radius: inherit; background: var(--primary); }
 .attendance-selected-head { border-left: 4px solid var(--primary); }
+.attendance-selected-actions { display: flex; align-items: flex-end; flex-wrap: wrap; gap: .6rem; }
+.attendance-edit-toggle { display: inline-flex; align-items: center; gap: .45rem; }
+.attendance-edit-toggle.is-open { border-color: var(--primary); color: var(--primary); }
+.attendance-edit-caret { transition: transform .2s; }
+.attendance-edit-toggle.is-open .attendance-edit-caret { transform: rotate(180deg); }
+.attendance-edit-drop { transform-origin: top; animation: attendance-edit-drop .18s ease-out; }
+@keyframes attendance-edit-drop { from { opacity: 0; transform: translateY(-8px); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .attendance-edit-drop { animation: none; } .attendance-edit-caret { transition: none; } }
 .attendance-selected-summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); overflow: hidden; margin-top: .9rem; border: 1px solid var(--border-main); border-radius: 12px; background: var(--tint-2); }
 .attendance-selected-summary > span { padding: .8rem; border-right: 1px solid var(--border-main); }
 .attendance-selected-summary > span:last-child { border-right: 0; }
@@ -22133,4 +22141,70 @@ a.payroll-expand-btn { text-decoration: none; }
   .sh-assign-footer {
     flex-wrap: wrap;
   }
+}
+
+/* ---- Link your phone ----
+   The top-bar prompt shown until the signed-in person links PlaceDesk Calls,
+   and the QR it opens (shared with Settings → Link phone). */
+.topbar-link-phone {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  height: 36px;
+  padding: 0 0.8rem;
+  border: 1px solid rgba(var(--primary-rgb), 0.35);
+  border-radius: var(--radius-md);
+  background: var(--primary-glow);
+  color: var(--primary);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.topbar-link-phone:hover {
+  border-color: var(--primary);
+  background: var(--tint-2);
+}
+
+.phone-pairing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1.5rem;
+  padding: 0.5rem 0 0.25rem;
+}
+
+.phone-pairing-code {
+  padding: 8px;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+
+.phone-pairing-timer,
+.phone-pairing-linked {
+  margin: 0 0 0.5rem;
+  color: var(--text-main);
+  font-weight: 600;
+}
+
+.phone-pairing-note {
+  margin: 0 0 0.5rem;
+}
+
+.phone-pairing-error {
+  margin: 0 0 0.5rem;
+  color: var(--danger, #b42318);
+}
+
+.link-phone-dialog .modal-body {
+  gap: 0.75rem;
+}
+
+@media (max-width: 760px) {
+  .topbar-link-phone { width: 36px; padding: 0; justify-content: center; }
+  .topbar-link-phone span { display: none; }
 }

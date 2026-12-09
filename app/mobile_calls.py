@@ -114,9 +114,13 @@ def _as_utc(value: Optional[datetime]) -> Optional[datetime]:
 
 
 def _user_shape(user) -> dict:
-    """The account as the app needs it — never the password hash or grants."""
+    """The account as the app needs it — never the password hash or grants.
+
+    `phone` is the mobile number on the account, so the app can pick the work
+    SIM by itself when one of the phone's SIMs carries that number.
+    """
     public = user.to_public()
-    return {key: public.get(key) for key in ("id", "name", "email", "role", "branch", "staff_code")}
+    return {key: public.get(key) for key in ("id", "name", "email", "role", "branch", "staff_code", "phone")}
 
 
 def _public_call(doc: dict) -> dict:
@@ -182,10 +186,18 @@ def mobile_login(payload: MobileLogin) -> dict:
         raise HTTPException(status_code=401, detail="Invalid email or password")
     if not user.active:
         raise HTTPException(status_code=401, detail="This account is inactive")
+    return issue_device_token(user, payload.device_id, payload.device_name, payload.app_version)
 
+
+def issue_device_token(user, device_id: str, device_name: str, app_version: str) -> dict:
+    """Sign a phone in as `user`: a new device token, and the reply the app expects.
+
+    Shared by password sign-in and QR pairing (`app.mobile_pairing`), so both
+    leave the same device record behind and an admin revokes either the same way.
+    """
     token = secrets.token_urlsafe(32)
     now = _now()
-    device_id = payload.device_id.strip()
+    device_id = device_id.strip()
     # A phone handed to a colleague: the previous holder's token on this
     # device is gone with the app's storage, so close it rather than leave a
     # credential nobody holds still valid.
@@ -199,8 +211,8 @@ def mobile_login(payload: MobileLogin) -> dict:
             "$set": {
                 "user_name": user.name,
                 "branch": user.branch or "",
-                "device_name": payload.device_name.strip(),
-                "app_version": payload.app_version.strip(),
+                "device_name": device_name.strip(),
+                "app_version": app_version.strip(),
                 "token_hash": _token_hash(token),
                 "revoked": False,
                 "revoked_at": None,
@@ -561,3 +573,6 @@ def ensure_mobile_call_indexes() -> None:
     ensure_index(calls, [("user_id", ASCENDING), ("started_at", DESCENDING)], "mobile_call_user_started")
     ensure_index(calls, [("started_at", DESCENDING)], "mobile_call_started")
     ensure_index(calls, [("phone_normalized", ASCENDING)], "mobile_call_phone")
+    from app.mobile_pairing import ensure_pairing_indexes
+
+    ensure_pairing_indexes()

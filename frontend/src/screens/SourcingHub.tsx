@@ -298,6 +298,8 @@ export default function SourcingHub({ onActivity }: SourcingHubProps) {
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [formError, setFormError] = useState("");
+  const [saving, setSaving] = useState(false);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   // Form state, shared by the create and edit flows
   const [newType, setNewType] = useState<SourcingType>("client");
@@ -566,10 +568,28 @@ export default function SourcingHub({ onActivity }: SourcingHubProps) {
     writeCache(CACHE_KEYS.sourcingClients, updated);
   };
 
-  const handleSubmitClient = (e: React.FormEvent) => {
+  /** Saves one record; on failure the form stays open and says why. */
+  const saveRecord = async (record: SourcingRecord): Promise<boolean> => {
+    setSaving(true);
+    setFormError("");
+    try {
+      await createSourcingClientAPI(record);
+      return true;
+    } catch (err) {
+      setFormError(
+        `Could not save — ${err instanceof Error && err.message ? err.message : "the server did not respond"}. Nothing was changed; try again.`,
+      );
+      return false;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSubmitClient = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving) return;
     if (!newName.trim()) {
-      setFormError("A client name is required.");
+      setFormError("A partner name is required.");
       return;
     }
     if (!newContacts[0]?.name.trim()) {
@@ -600,7 +620,7 @@ export default function SourcingHub({ onActivity }: SourcingHubProps) {
       (r) => r.id !== editingId && engagementByClient.key(r.name) === nameKey,
     );
     if (clash) {
-      setFormError("Another client already uses this name. Job orders match clients by name, so names must be unique.");
+      setFormError("Another partner already uses this name. Job orders match partners by name, so names must be unique.");
       return;
     }
 
@@ -625,15 +645,16 @@ export default function SourcingHub({ onActivity }: SourcingHubProps) {
         address: newAddress.trim(),
       };
 
+      // POST /sourcing-clients upserts on `id`, so the same call saves an edit.
+      // Nothing is announced or closed until the server has accepted it.
+      if (!(await saveRecord(updatedRecord))) return;
+      persist(records.map((r) => (r.id === editingId ? updatedRecord : r)));
       activity(
         existing.name === updatedRecord.name
-          ? `Updated client: ${updatedRecord.name}.`
-          : `Updated client: ${existing.name} — renamed to ${updatedRecord.name}.`,
+          ? `Updated partner: ${updatedRecord.name}.`
+          : `Updated partner: ${existing.name} — renamed to ${updatedRecord.name}.`,
         "success",
       );
-      // POST /sourcing-clients upserts on `id`, so the same call saves an edit.
-      createSourcingClientAPI(updatedRecord).catch(() => {});
-      persist(records.map((r) => (r.id === editingId ? updatedRecord : r)));
     } else {
       const prefix = TYPE_PREFIX[newType] ?? "SRC";
       const uniqueNum = Math.floor(100 + Math.random() * 900);
@@ -657,9 +678,9 @@ export default function SourcingHub({ onActivity }: SourcingHubProps) {
         address: newAddress.trim(),
       };
 
-      activity(`Added ${TYPE_LABEL[newType]}: ${newRecord.name}.`, "success");
-      createSourcingClientAPI(newRecord).catch(() => {});
+      if (!(await saveRecord(newRecord))) return;
       persist([newRecord, ...records]);
+      activity(`Added ${TYPE_LABEL[newType]}: ${newRecord.name}.`, "success");
     }
 
     setIsModalOpen(false);
@@ -684,15 +705,30 @@ export default function SourcingHub({ onActivity }: SourcingHubProps) {
     setIsAssignOpen(false);
   };
 
-  const handleDeleteRecord = (id: string) => {
+  const handleDeleteRecord = async (id: string) => {
+    if (deletingId) return;
     // Resolved before the record leaves the list.
     const target = records.find((r) => r.id === id);
-    activity(`Deleted client: ${target?.name ?? id}.`, "warn");
-
-    deleteSourcingClientAPI(id).catch(() => {});
-    persist(records.filter((r) => r.id !== id));
-    setActiveMenuId(null);
-    setConfirmDeleteId(null);
+    setDeletingId(id);
+    try {
+      await deleteSourcingClientAPI(id);
+      // The row leaves only once the server has removed it.
+      setRecords((current) => {
+        const next = current.filter((r) => r.id !== id);
+        writeCache(CACHE_KEYS.sourcingClients, next);
+        return next;
+      });
+      activity(`Deleted partner: ${target?.name ?? id}.`, "warn");
+    } catch (err) {
+      activity(
+        `Could not delete ${target?.name ?? id}${err instanceof Error && err.message ? ` — ${err.message}` : ""}. It is still in the list.`,
+        "error",
+      );
+    } finally {
+      setDeletingId(null);
+      setActiveMenuId(null);
+      setConfirmDeleteId(null);
+    }
   };
 
   const handleCopyEmail = async (item: SourcingRecord) => {
@@ -751,10 +787,11 @@ export default function SourcingHub({ onActivity }: SourcingHubProps) {
     association: "Category / domain",
     client: "Industry / sector",
   }[newType];
+  // A fixed pick-list, so the prompt asks for a choice rather than free text.
   const sectorPlaceholder = {
-    agent: "e.g. Tamil Nadu — welders",
-    association: "e.g. Professional Guild",
-    client: "e.g. Oil & Gas",
+    agent: "Select a region / speciality",
+    association: "Select a category",
+    client: "Select a sector",
   }[newType];
   const sectorOptions = Array.from(new Set([
     ...(newIndustryOrCategory ? [newIndustryOrCategory] : []),
@@ -908,11 +945,6 @@ export default function SourcingHub({ onActivity }: SourcingHubProps) {
             <small>{displayDate(item.date)}</small>
           </span>
         </td>
-        <td>
-          <span className={`ds-status ${item.status === "ACTIVE" ? "is-ok" : item.status === "PENDING" ? "is-warn" : "is-neutral"}`}>
-            <i aria-hidden="true" /> {item.status === "ACTIVE" ? "Active" : item.status === "PENDING" ? "Pending" : "Inactive"}
-          </span>
-        </td>
         <td className="is-actions">
           <div className="sh-actions">
             <button
@@ -932,10 +964,12 @@ export default function SourcingHub({ onActivity }: SourcingHubProps) {
                 {confirmDeleteId === item.id ? (
                   <div className="sh-confirm">
                     <p className="sh-confirm-title"><AlertTriangle size={13} />Delete {item.name}?</p>
-                    <p className="sh-confirm-note">Its job orders stay, but they will no longer match a client.</p>
+                    <p className="sh-confirm-note">Its job orders stay, but they will no longer match a partner.</p>
                     <div className="sh-confirm-row">
-                      <button className="sh-confirm-cancel" onClick={() => setConfirmDeleteId(null)}>Cancel</button>
-                      <button className="sh-confirm-go" onClick={() => handleDeleteRecord(item.id)}>Delete</button>
+                      <button className="sh-confirm-cancel" onClick={() => setConfirmDeleteId(null)} disabled={deletingId === item.id}>Cancel</button>
+                      <button className="sh-confirm-go" onClick={() => void handleDeleteRecord(item.id)} disabled={deletingId === item.id}>
+                        {deletingId === item.id ? "Deleting…" : "Delete"}
+                      </button>
                     </div>
                   </div>
                 ) : (
@@ -968,7 +1002,7 @@ export default function SourcingHub({ onActivity }: SourcingHubProps) {
         <>
           <p className="sh-empty-title">Nothing matches these filters</p>
           <span className="sh-empty-note">
-            {searchQuery.trim() ? `No client matches “${searchQuery.trim()}”. ` : ""}
+            {searchQuery.trim() ? `No partner matches “${searchQuery.trim()}”. ` : ""}
             Try widening the search or clearing the filters.
           </span>
           <button type="button" className="sh-empty-btn" onClick={clearFilters}>
@@ -977,14 +1011,14 @@ export default function SourcingHub({ onActivity }: SourcingHubProps) {
         </>
       ) : (
         <>
-          <p className="sh-empty-title">No sourcing clients yet</p>
+          <p className="sh-empty-title">No sourcing partners yet</p>
           <span className="sh-empty-note">
             Add the agents, associates and clients you source through. Job orders
             raised against them will then roll up here as live demand.
           </span>
           <button type="button" className="sh-empty-btn primary" onClick={openCreateModal}>
             <Plus size={15} />
-            Add your first client
+            Add your first partner
           </button>
         </>
       )}
@@ -999,7 +1033,6 @@ export default function SourcingHub({ onActivity }: SourcingHubProps) {
         <th>Office</th>
         <th>Hiring demand</th>
         <th>Reference / added</th>
-        <th>Status</th>
         <th className="is-actions">Actions</th>
       </tr>
     </thead>
@@ -1016,7 +1049,6 @@ export default function SourcingHub({ onActivity }: SourcingHubProps) {
               <td><span className="sh-sk-block sh-sk-line" /></td>
               <td><span className="sh-sk-block sh-sk-line md" /></td>
               <td><span className="sh-sk-block sh-sk-bar" /></td>
-              <td><span className="sh-sk-block sh-sk-line sm" /></td>
               <td><span className="sh-sk-block sh-sk-line sm" /></td>
               <td><span className="sh-sk-block sh-sk-mono" /></td>
             </tr>
@@ -1088,14 +1120,14 @@ export default function SourcingHub({ onActivity }: SourcingHubProps) {
             </button>
             <button type="button" className="sh-new-btn" onClick={openCreateModal}>
               <Plus size={16} />
-              <span>New client</span>
+              <span>New partner</span>
             </button>
           </div>
         </div>
 
         {/* Controls */}
         <div className="sh-toolbar">
-          <div className="sh-segment" role="tablist" aria-label="Client type">
+          <div className="sh-segment" role="tablist" aria-label="Partner type">
             {TYPE_TABS.map((tab) => {
               const Icon = tab.icon;
               const active = typeFilter === tab.key;
@@ -1125,7 +1157,7 @@ export default function SourcingHub({ onActivity }: SourcingHubProps) {
               placeholder="Search name, contact, email, sector…"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              aria-label="Search clients"
+              aria-label="Search partners"
             />
             {searchQuery && (
               <button
@@ -1145,7 +1177,7 @@ export default function SourcingHub({ onActivity }: SourcingHubProps) {
             className={`sh-toggle ${liveOnly ? "active" : ""}`}
             onClick={() => setLiveOnly((prev) => !prev)}
             aria-pressed={liveOnly}
-            title="Show only clients with an open or in-progress job order"
+            title="Show only partners with an open or in-progress job order"
           >
             <Zap size={14} />
             <span>Hiring now</span>
@@ -1172,7 +1204,7 @@ export default function SourcingHub({ onActivity }: SourcingHubProps) {
               label: SORT_LABELS[key],
             }))}
             onChange={(value) => setSortKey(value as SortKey)}
-            ariaLabel="Sort clients"
+            ariaLabel="Sort partners"
           />
 
           </div>
@@ -1181,8 +1213,8 @@ export default function SourcingHub({ onActivity }: SourcingHubProps) {
       <div className="sh-resultbar">
         <span className="sh-result-count">
           {loading
-            ? "Loading clients…"
-            : `${formatInt(visibleRecords.length)} of ${formatInt(records.length)} client${records.length === 1 ? "" : "s"}`}
+            ? "Loading partners…"
+            : `${formatInt(visibleRecords.length)} of ${formatInt(records.length)} partner${records.length === 1 ? "" : "s"}`}
         </span>
         {isFiltered && !loading && (
           <button type="button" className="sh-clear-link" onClick={clearFilters}>
@@ -1211,15 +1243,15 @@ export default function SourcingHub({ onActivity }: SourcingHubProps) {
             onClick={(e) => e.stopPropagation()}
             role="dialog"
             aria-modal="true"
-            aria-label={editingId ? "Edit client" : "Create new client"}
+            aria-label={editingId ? "Edit partner" : "Create new partner"}
             tabIndex={-1}
           >
             <div className="sh-modal-head">
               <div>
-                <h2 className="sh-modal-title">{editingId ? "Edit client" : "New sourcing client"}</h2>
+                <h2 className="sh-modal-title">{editingId ? "Edit partner" : "New sourcing partner"}</h2>
                 <p className="sh-modal-sub">
                   {editingId
-                    ? "Job orders match clients by name — renaming this one detaches the orders raised under the old name."
+                    ? "Job orders match partners by name — renaming this one detaches the orders raised under the old name."
                     : "Register an agent, associate or client you source candidates through."}
                 </p>
               </div>
@@ -1437,11 +1469,11 @@ export default function SourcingHub({ onActivity }: SourcingHubProps) {
               </div>
 
               <div className="modal-footer">
-                <button type="button" className="modal-cancel-btn" onClick={closeModal}>
+                <button type="button" className="modal-cancel-btn" onClick={closeModal} disabled={saving}>
                   Cancel
                 </button>
-                <button type="submit" className="modal-submit-btn">
-                  {editingId ? "Save changes" : "Create client"}
+                <button type="submit" className="modal-submit-btn" disabled={saving}>
+                  {saving ? "Saving…" : editingId ? "Save changes" : "Create partner"}
                 </button>
               </div>
             </form>

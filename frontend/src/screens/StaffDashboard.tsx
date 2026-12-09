@@ -141,8 +141,9 @@ const VERDICT_TONE: Record<string, string> = {
 function statusOf(candidate: CandidateRecord): { label: string; tone: string } {
   if (isEvaluated(candidate)) {
     const verdict = candidate.evaluation_status ?? "";
+    const words = verdict.replace(/_/g, " ").trim();
     return {
-      label: verdict.replace(/_/g, " ") || "Evaluated",
+      label: words ? words.charAt(0).toUpperCase() + words.slice(1) : "Evaluated",
       tone: VERDICT_TONE[verdict] ?? "info",
     };
   }
@@ -604,7 +605,20 @@ export default function StaffDashboard({
                   const skills = (candidate.profile?.skills ?? []).slice(0, 3);
 
                   return (
-                    <tr className="is-clickable" key={candidate.id} onClick={() => openProfile(candidate)}>
+                    <tr
+                      className="is-clickable"
+                      key={candidate.id}
+                      onClick={() => openProfile(candidate)}
+                      tabIndex={0}
+                      onKeyDown={(event) => {
+                        // The résumé link and the row button keep their own keys.
+                        if (event.target !== event.currentTarget) return;
+                        if (event.key === "Enter" || event.key === " ") {
+                          event.preventDefault();
+                          openProfile(candidate);
+                        }
+                      }}
+                    >
                       <td>
                         <span className="ds-who">
                           <span className="ds-avatar" aria-hidden="true">

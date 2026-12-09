@@ -16,6 +16,7 @@
 import { useMemo, useRef, useState, type ChangeEvent } from "react";
 import { Download, FileText, Loader2, Paperclip, Plus, Trash2, Upload, X } from "lucide-react";
 
+import { confirmDialog } from "@/components/ui/ConfirmDialog";
 import Select from "@/components/ui/Select";
 import {
   addCandidateAttachment,
@@ -150,7 +151,7 @@ export default function CandidateDocuments({
     }
   };
 
-  const pickCv = (event: ChangeEvent<HTMLInputElement>) => {
+  const pickCv = async (event: ChangeEvent<HTMLInputElement>) => {
     const chosen = event.target.files?.[0];
     event.target.value = "";
     if (!chosen) return;
@@ -161,9 +162,11 @@ export default function CandidateDocuments({
     }
     if (
       hasResume &&
-      !confirm(
-        `Replace the current CV with "${chosen.name}"?\n\nThe current CV is kept on the record as "Previous CV".`,
-      )
+      !(await confirmDialog({
+        title: "Replace the current CV?",
+        message: `"${chosen.name}" becomes the current CV. The one on file now is kept on the record as "Previous CV".`,
+        confirmLabel: "Replace CV",
+      }))
     ) {
       return;
     }
@@ -208,9 +211,17 @@ export default function CandidateDocuments({
     if (ok) closeForm();
   };
 
-  const remove = (attachment: CandidateAttachment) => {
+  const remove = async (attachment: CandidateAttachment) => {
     const name = attachment.label || KIND_LABELS[attachment.kind];
-    if (!confirm(`Remove "${name}" (${attachment.original_filename}) from this candidate?`)) return;
+    if (
+      !(await confirmDialog({
+        title: "Remove this attachment?",
+        message: `"${name}" (${attachment.original_filename}) will be removed from this candidate.`,
+        confirmLabel: "Remove",
+        danger: true,
+      }))
+    )
+      return;
     void run(
       attachment.id,
       () => deleteCandidateAttachment(candidate.id, attachment.id),
@@ -247,7 +258,7 @@ export default function CandidateDocuments({
             >
               <Plus size={15} /> Add attachment
             </button>
-            <input ref={cvInput} type="file" accept={ACCEPT} hidden onChange={pickCv} />
+            <input ref={cvInput} type="file" accept={ACCEPT} hidden onChange={(event) => void pickCv(event)} />
           </div>
         )}
       </div>
@@ -396,7 +407,7 @@ export default function CandidateDocuments({
                 <button
                   type="button"
                   className="cedit-remove"
-                  onClick={() => remove(attachment)}
+                  onClick={() => void remove(attachment)}
                   disabled={busy !== null}
                   aria-label={`Remove ${attachment.original_filename}`}
                   title="Remove this attachment"

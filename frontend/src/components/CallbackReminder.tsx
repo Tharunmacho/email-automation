@@ -108,7 +108,7 @@ export default function CallbackReminder({ nonce, onOpenCandidate, onOpenTasks }
             <div className="notif-empty">
               <Phone size={18} />
               <p>No callbacks due</p>
-              <span>Candidates marked “Callback” appear here 24 hours later.</span>
+              <span>Candidates marked “Callback” appear here 24 hours later, or at the time set on the phone.</span>
             </div>
           ) : (
             <ul className="notif-list">
@@ -128,8 +128,9 @@ export default function CallbackReminder({ nonce, onOpenCandidate, onOpenTasks }
                     <span className="notif-text">
                       <strong>{item.candidate_name}</strong>
                       <em>
-                        Did not pick up
-                        {item.callback_marked_at ? ` ${timeAgo(item.callback_marked_at)}` : ""}
+                        {item.callback_at
+                          ? `Due ${timeAgo(item.due_at ?? undefined)} · time set on the phone`
+                          : `Did not pick up${item.callback_marked_at ? ` ${timeAgo(item.callback_marked_at)}` : ""}`}
                         {item.assigned_staff_name ? ` · ${item.assigned_staff_name}` : ""}
                       </em>
                       {item.phone && (

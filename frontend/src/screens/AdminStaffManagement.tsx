@@ -23,7 +23,6 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
-  KeyRound,
   Loader2,
   Pencil,
   Phone,
@@ -32,13 +31,16 @@ import {
   Search,
   ShieldCheck,
   Trash2,
+  UserCheck,
   UserPlus,
   Users,
+  UserX,
   Wand2,
   X,
 } from "lucide-react";
 
 import Select from "@/components/ui/Select";
+import { confirmDialog } from "@/components/ui/ConfirmDialog";
 import { useModalFocus } from "@/components/ui/useModalFocus";
 import { compactNumber, formatInt, initialsOf, timeAgo } from "@/lib/format";
 import { isManagerRole, roleLabel } from "@/lib/roles";
@@ -101,6 +103,12 @@ const QUEUE_FILTERS: { id: AllocFilter; label: string }[] = [
   { id: "evaluated", label: "Evaluated" },
 ];
 
+/** "on_hold" → "On hold": a stored status code as a person reads it. */
+function statusLabel(code: string): string {
+  const words = code.replace(/_/g, " ").trim();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : "Pending";
+}
+
 /** The two piles that belong to nobody, addressed the way a staff id is. */
 const UNALLOCATED = "__unallocated";
 const ORPHANED = "__orphaned";
@@ -128,6 +136,8 @@ export default function AdminStaffManagement({
   const [editForm, setEditForm] = useState({ email: "", name: "", phone: "" });
   const [editSubmitting, setEditSubmitting] = useState(false);
   const [rehoming, setRehoming] = useState(false);
+  /** Which roster row is mid-deactivate or mid-delete, and which of the two. */
+  const [memberBusy, setMemberBusy] = useState<{ id: string; action: "toggle" | "delete" } | null>(null);
   const [scanning, setScanning] = useState(false);
   /** Which candidate row is mid-move, so only its own controls lock. */
   const [movingId, setMovingId] = useState<string | null>(null);
@@ -461,6 +471,8 @@ export default function AdminStaffManagement({
   };
 
   const handleToggleActive = async (member: StaffWorkloadRow) => {
+    if (memberBusy) return;
+    setMemberBusy({ id: member.id, action: "toggle" });
     try {
       await updateStaff(member.id, { active: !member.active });
       onToast(
@@ -472,6 +484,8 @@ export default function AdminStaffManagement({
       reload();
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Could not update the account.", "error");
+    } finally {
+      setMemberBusy(null);
     }
   };
 
@@ -501,6 +515,7 @@ export default function AdminStaffManagement({
   };
 
   const handleDelete = async (member: StaffWorkloadRow) => {
+    if (memberBusy) return;
     if (!canReallocate && member.assigned > 0) {
       onToast("This account still owns candidates. Reallocation permission is required before deleting it.", "error");
       return;
@@ -512,16 +527,22 @@ export default function AdminStaffManagement({
     const reviewed = Math.max(0, member.assigned - member.unviewed);
     const warning =
       member.assigned > 0
-        ? `Delete ${member.name}?\n\n` +
-          `${member.unviewed} unread profile${member.unviewed === 1 ? "" : "s"} will go to the ` +
+        ? `${member.unviewed} unread profile${member.unviewed === 1 ? "" : "s"} will go to the ` +
           `rest of the team.` +
           (reviewed > 0
-            ? `\n${reviewed} already reviewed will keep their evaluation and wait for you to ` +
+            ? ` ${reviewed} already reviewed will keep their evaluation and wait for you to ` +
               `re-home them.`
             : "")
-        : `Delete ${member.name}?`;
-    if (!window.confirm(warning)) return;
+        : "The account is removed and cannot sign in again.";
+    const confirmed = await confirmDialog({
+      title: `Delete ${member.name || member.email}?`,
+      message: warning,
+      confirmLabel: "Delete account",
+      danger: true,
+    });
+    if (!confirmed) return;
 
+    setMemberBusy({ id: member.id, action: "delete" });
     try {
       const result = await deleteStaff(member.id, canReallocate);
       onToast(
@@ -537,6 +558,8 @@ export default function AdminStaffManagement({
       onCandidatesChanged();
     } catch (err) {
       onToast(err instanceof Error ? err.message : "Could not delete the account.", "error");
+    } finally {
+      setMemberBusy(null);
     }
   };
 
@@ -651,7 +674,7 @@ export default function AdminStaffManagement({
       value: compactNumber(pool),
       caption: `${formatInt(totals?.assigned ?? 0)} allocated · ${formatInt(
         totals?.unassigned ?? 0,
-      )} unowned`,
+      )} unallocated`,
       icon: Users,
       alert: false,
       jump: null as string | null,
@@ -661,7 +684,7 @@ export default function AdminStaffManagement({
       value: `${evaluatedPct}%`,
       caption:
         totals && totals.assigned > 0
-          ? `${formatInt(totals.evaluated)} of ${formatInt(totals.assigned)} judged`
+          ? `${formatInt(totals.evaluated)} of ${formatInt(totals.assigned)} evaluated`
           : "Nothing allocated yet",
       icon: CheckCircle2,
       alert: false,
@@ -674,7 +697,7 @@ export default function AdminStaffManagement({
       // where every card carries its own overdue badge, and opening that card
       // lands on the Overdue tab of that person's queue — which is where a
       // breach gets acted on rather than merely read.
-      caption: breaches.length ? "Not opened, or opened and not judged" : "All inside the window",
+      caption: breaches.length ? "Not opened, or opened and not evaluated" : "All inside the window",
       icon: Clock,
       alert: breaches.length > 0,
       jump: "roster" as string | null,
@@ -775,7 +798,7 @@ export default function AdminStaffManagement({
                 color: "var(--review-evaluated)",
               },
               {
-                label: "Opened, not judged",
+                label: "Opened, not evaluated",
                 value: Math.max(
                   0,
                   (totals?.assigned ?? 0) - (totals?.evaluated ?? 0) - unopenedTotal,
@@ -884,7 +907,7 @@ export default function AdminStaffManagement({
                   <th className="is-num">Allocated</th>
                   <th className="is-num">Unviewed</th>
                   <th className="is-num">Pending</th>
-                  <th className="is-num">Judged</th>
+                  <th className="is-num">Evaluated</th>
                   <th>Review progress</th>
                   <th>Status</th>
                   <th className="is-actions" aria-label="Actions">Actions</th>
@@ -899,6 +922,8 @@ export default function AdminStaffManagement({
                 {rosterRows.map((member) => {
                   const overdue = breachesByStaff[member.id] ?? 0;
                   const openMemberQueue = () => openQueue(member.id);
+                  const toggling = memberBusy?.id === member.id && memberBusy.action === "toggle";
+                  const deleting = memberBusy?.id === member.id && memberBusy.action === "delete";
                   return (
                     <tr
                       key={member.id}
@@ -991,23 +1016,27 @@ export default function AdminStaffManagement({
                               type="button"
                               className="ds-ghost-btn is-sm"
                               onClick={() => void handleToggleActive(member)}
+                              disabled={memberBusy !== null}
                               title={
                                 member.active
                                   ? "Stop routing new profiles here; keeps their existing work"
                                   : "Start routing new profiles here again"
                               }
                             >
-                              <KeyRound size={14} />
+                              {toggling
+                                ? <Loader2 size={14} className="icon-spin" />
+                                : member.active ? <UserX size={14} /> : <UserCheck size={14} />}
                               {member.active ? "Deactivate" : "Reactivate"}
                             </button>
                             <button
                               type="button"
                               className="ds-ghost-btn is-sm is-danger"
                               onClick={() => void handleDelete(member)}
+                              disabled={memberBusy !== null}
                               title="Delete the account and redistribute its profiles"
                               aria-label={`Delete ${member.name || member.email}`}
                             >
-                              <Trash2 size={14} />
+                              {deleting ? <Loader2 size={14} className="icon-spin" /> : <Trash2 size={14} />}
                             </button>
                           </div>
                         ) : (
@@ -1140,7 +1169,7 @@ export default function AdminStaffManagement({
                   <strong>{formatInt(queueMember.pending)}</strong>
                 </span>
                 <span>
-                  <em>Judged</em>
+                  <em>Evaluated</em>
                   <strong className={queueMember.evaluated > 0 ? "is-good" : ""}>
                     {formatInt(queueMember.evaluated)}
                   </strong>
@@ -1254,7 +1283,7 @@ export default function AdminStaffManagement({
                             the account is gone is the whole point of the row. */}
                         <span className="alloc-owner" role="cell">
                           {candidate.assigned_staff_name ?? (
-                            <em className="alloc-none">unallocated</em>
+                            <em className="alloc-none">Unallocated</em>
                           )}
                           {orphaned ? (
                             <em className="alloc-none">account deleted</em>
@@ -1267,7 +1296,7 @@ export default function AdminStaffManagement({
 
                         <span className="alloc-state" role="cell">
                           <span className={`db-pill is-${status}`}>
-                            {candidate.viewed_at ? status.replace("_", " ") : "unviewed"}
+                            {candidate.viewed_at ? statusLabel(status) : "Unviewed"}
                           </span>
                           {overdue && overdueHours[candidate.id] !== undefined && (
                             <em className="alloc-overdue">

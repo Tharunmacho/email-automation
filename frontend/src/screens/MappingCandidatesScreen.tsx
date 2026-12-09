@@ -457,6 +457,18 @@ export default function MappingCandidatesScreen({ role, onToast, onOpenProfile, 
           )}
         </div>
 
+        {/* A failed refresh leaves the last list on screen; say that it is the
+            last list, or stale rows read as current ones. */}
+        {loadError && rows.length > 0 && (
+          <div className="sh-form-error map-refresh-error" role="alert">
+            <CircleX size={15} />
+            <span>Could not refresh — showing the list as it was last loaded. {loadError}</span>
+            <button type="button" className="ds-ghost-btn is-sm" onClick={reload} disabled={loading}>
+              Try again
+            </button>
+          </div>
+        )}
+
         {loading && rows.length === 0 ? (
           <div className="map-skeleton" role="status" aria-label="Loading mapped candidates">
             {[0, 1, 2, 3].map((item) => <div key={item} className="dash-skel" />)}

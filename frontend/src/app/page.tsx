@@ -26,6 +26,7 @@ import AttendanceScreen from "@/screens/AttendanceScreen";
 import PayrollScreen from "@/screens/PayrollScreen";
 import RecruitmentPanel from "@/components/RecruitmentPanel";
 import CandidateDocuments from "@/components/CandidateDocuments";
+import { ConfirmHost } from "@/components/ui/ConfirmDialog";
 import Toast, { type ToastState, type ToastType } from "@/components/Toast";
 import { useModalFocus } from "@/components/ui/useModalFocus";
 import type { LogEntry } from "@/components/dashboard/ActivityLog";
@@ -1629,6 +1630,7 @@ export default function Home() {
       )}
 
       <Toast toast={toast} onDismiss={dismissToast} />
+      <ConfirmHost />
     </div>
   );
 }

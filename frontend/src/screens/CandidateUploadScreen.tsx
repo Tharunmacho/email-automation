@@ -179,9 +179,26 @@ export default function CandidateUploadScreen({ saving, error = null, onBack, on
     return () => { cancelled = true; };
   }, []);
 
+  // The server accepts a submission with nothing in it and files a blank
+  // candidate, so the form asks for one thing a recruiter could find them by.
+  const hasSomething = Boolean(
+    fullName.trim() || phone.trim() || email.trim() || resume.length || aadhaar.length || passport.length,
+  );
+  const [attempted, setAttempted] = useState(false);
+  const showEmptyError = attempted && !hasSomething;
+
   const submit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (saving) return;
+    if (!hasSomething) {
+      setAttempted(true);
+      // After the render that reveals the message, so there is something to scroll to.
+      window.setTimeout(() => {
+        document.getElementById("candidate-empty-error")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 0);
+      return;
+    }
+    setAttempted(false);
     onSubmit({
       resume: resume[0] ?? null,
       aadhaar,
@@ -194,6 +211,15 @@ export default function CandidateUploadScreen({ saving, error = null, onBack, on
       destination_countries: destinationCountries,
     });
   };
+
+  const submitLabel = saving
+    ? "Creating candidate..."
+    : resume.length ? "Read resume and add candidate" : "Add candidate";
+  const emptyError = (
+    <div id="candidate-empty-error" className="cscreen-error" role="alert" hidden={!showEmptyError}>
+      Enter a name, phone number or email, or attach a document, before adding the candidate.
+    </div>
+  );
 
   return (
     <form className="cscreen cupload" onSubmit={submit} style={{ animation: "fadeIn 0.3s ease" }}>
@@ -209,7 +235,7 @@ export default function CandidateUploadScreen({ saving, error = null, onBack, on
         )}
         <button type="submit" className="cscreen-btn is-primary" disabled={saving}>
           {saving ? <LoaderCircle className="cupload-spin" size={16} /> : <ScanLine size={16} />}
-          {saving ? "Creating candidate..." : resume.length ? "Extract and add candidate" : "Add candidate"}
+          {submitLabel}
         </button>
       </div>
 
@@ -222,11 +248,12 @@ export default function CandidateUploadScreen({ saving, error = null, onBack, on
       </header>
 
       {error && <div className="cscreen-error" role="alert">{error}</div>}
+      {emptyError}
       {saving && (
         <div className="cupload-active" role="status">
           <LoaderCircle className="cupload-spin" size={18} />
           <div>
-            <strong>{resume.length || aadhaar.length || passport.length ? "VeriIS is reading the documents" : "Creating candidate"}</strong>
+            <strong>{resume.length || aadhaar.length || passport.length ? "Reading the documents" : "Creating candidate"}</strong>
             <span>You can open another section. The top bar will notify you when this finishes.</span>
           </div>
         </div>
@@ -235,7 +262,7 @@ export default function CandidateUploadScreen({ saving, error = null, onBack, on
       <section className="cupload-details" aria-labelledby="candidate-details-title">
         <div className="cupload-section-title">
           <h3 id="candidate-details-title">Candidate details</h3>
-          <p>All details and documents are optional. Add whatever is currently available.</p>
+          <p>Add whatever is available now. At least a name, phone number, email or one document is needed.</p>
         </div>
         <div className="cupload-form-grid">
           <label className="cupload-field">
@@ -278,13 +305,23 @@ export default function CandidateUploadScreen({ saving, error = null, onBack, on
 
       <section className="cupload-process" aria-label="Candidate creation process">
         <div><span>1</span><strong>Enter details</strong><small>Add contact and work preferences.</small></div>
-        <div><span>2</span><strong>Optional OCR</strong><small>VeriIS reads any documents you attach.</small></div>
-        <div><span>3</span><strong>Candidate created</strong><small>Only approved CRM fields are shown.</small></div>
+        <div><span>2</span><strong>Attach documents</strong><small>Optional. Details are read from them automatically.</small></div>
+        <div><span>3</span><strong>Candidate created</strong><small>Check the profile and correct anything misread.</small></div>
       </section>
 
       <div className="cupload-notice">
         <ShieldCheck size={18} />
-        <p>Aadhaar stays in the protected identity collection and remains masked for staff. Raw VeriIS payloads are never returned to this screen.</p>
+        <p>Aadhaar numbers are stored securely and shown masked to staff.</p>
+      </div>
+
+      <div className="cupload-submit-row">
+        {showEmptyError && (
+          <span className="cupload-submit-error">Add a name, phone, email or document first.</span>
+        )}
+        <button type="submit" className="cscreen-btn is-primary" disabled={saving}>
+          {saving ? <LoaderCircle className="cupload-spin" size={16} /> : <ScanLine size={16} />}
+          {submitLabel}
+        </button>
       </div>
     </form>
   );

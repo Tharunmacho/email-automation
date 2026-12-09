@@ -1369,6 +1369,7 @@ class CandidateRepository:
             "evaluation_notes": None,
             "evaluated_at": None,
             "evaluated_by": None,
+            "callback_at": None,
             "manually_assigned": manual,
             "updated_at": now,
         }}
@@ -1701,12 +1702,17 @@ class CandidateRepository:
         score: Optional[int] = None,
         notes: Optional[str] = None,
         actor: Optional[dict] = None,
+        callback_at: Optional[datetime] = None,
     ) -> Optional[CandidateRecord]:
         """Record a verdict, and count it as a view if the profile was never opened.
 
         Returns None when the id does not exist *or* belongs to someone else —
         the caller cannot tell which, and that is the isolation rule: a staff
         member must not be able to probe for other people's candidates.
+
+        `callback_at` is always written: the phone passes the time the
+        recruiter picked, and the web passes nothing, so a verdict recorded in
+        the CRM clears any call-back time the phone had set.
         """
         from app.core.models import utcnow
 
@@ -1717,6 +1723,7 @@ class CandidateRepository:
             "evaluation_notes": notes,
             "evaluated_at": now,
             "evaluated_by": staff_id,
+            "callback_at": callback_at,
             "updated_at": now,
         }
         entry = evaluation_log_entry("evaluated", actor, status=status, score=score, remarks=notes, at=now)

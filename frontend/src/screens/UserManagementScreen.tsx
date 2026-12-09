@@ -20,7 +20,9 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import Image from "next/image";
 import {
+  AlertTriangle,
   Check,
+  ChevronDown,
   Eye,
   EyeOff,
   KeyRound,
@@ -40,8 +42,9 @@ import Checkbox from "@/components/ui/Checkbox";
 import Select from "@/components/ui/Select";
 import DatePicker from "@/components/ui/DatePicker";
 import TimePicker from "@/components/ui/TimePicker";
+import { confirmDialog } from "@/components/ui/ConfirmDialog";
 import { useModalFocus } from "@/components/ui/useModalFocus";
-import { initialsOf, timeAgo } from "@/lib/format";
+import { formatDateFull, initialsOf, timeAgo } from "@/lib/format";
 import { isEmployeeRole, roleLabel } from "@/lib/roles";
 import {
   assignWorkTiming,
@@ -378,13 +381,13 @@ export default function UserManagementScreen({
       say("You cannot delete your own signed-in account.", "error");
       return;
     }
-    if (
-      !window.confirm(
-        `Permanently delete ${user.name || user.email}? The account will be removed from the database and cannot sign in again.`,
-      )
-    ) {
-      return;
-    }
+    const confirmed = await confirmDialog({
+      title: `Delete ${user.name || user.email}?`,
+      message: "The account is removed permanently and cannot sign in again. This cannot be undone.",
+      confirmLabel: "Delete account",
+      danger: true,
+    });
+    if (!confirmed) return;
     try {
       const result = await deleteUserAPI(user.id);
       const moved = result.reallocated ? ` ${result.reallocated} candidate(s) were reassigned.` : "";
@@ -404,6 +407,19 @@ export default function UserManagementScreen({
     );
   }
 
+  // A failed first load is not an empty roster: say so, and offer the retry,
+  // rather than drawing "No accounts found" under an error.
+  if (error && users.length === 0) {
+    return (
+      <section className="db-card db-feedback is-error" role="alert">
+        <span className="db-feedback-icon"><AlertTriangle size={20} /></span>
+        <div><strong>Could not load accounts</strong><span>{error}</span></div>
+        <button type="button" className="db-btn" onClick={() => void load()}>
+          <RefreshCw size={14} /> Try again
+        </button>
+      </section>
+    );
+  }
 
   return (
     <div className="staff-admin">
@@ -435,19 +451,15 @@ export default function UserManagementScreen({
         </div>
       </header>
 
-      {section === "create" && (
-        <CreateUserForm pages={pages} actions={actions} branches={branches} onCancel={() => setSection("manage")} onCreate={create} />
-      )}
-
       <section className="db-card">
         <header className="db-card-head">
           <div>
-            <h3 className="db-card-title">Accounts matrix</h3>
+            <h3 className="db-card-title">Accounts</h3>
             <p className="db-card-sub">
               {branchFilter
                 ? `${visibleUsers.length} of ${users.length} accounts at ${branchFilter}.`
                 : `${users.length} total accounts.`}{" "}
-              A grant puts a page on someone&apos;s rail. It does not widen the data behind it.
+              Granting a page adds it to that person&apos;s menu. It does not widen the data behind it.
             </p>
           </div>
           <BranchSwitch value={branchFilter} onChange={setBranchFilter} branches={branches} counts={branchCounts} ariaLabel="Filter accounts by branch" />
@@ -571,12 +583,16 @@ export default function UserManagementScreen({
         )}
 
         {activeAdmins <= 1 && (
-          <div className="db-card-sub" style={{ marginTop: "1rem" }}>
+          <div className="db-card-sub um-admin-note">
             <Lock size={12} /> One active administrator. They cannot be demoted or disabled until
             somebody else is promoted — there would be no way back in.
           </div>
         )}
       </section>
+
+      {section === "create" && (
+        <CreateUserForm pages={pages} actions={actions} branches={branches} onCancel={() => setSection("manage")} onCreate={create} />
+      )}
 
       {editing && (
         <EditUserModal
@@ -635,7 +651,7 @@ function CreateUserForm({
   actions: string[];
   branches: string[];
   onCancel: () => void;
-  onCreate: (draft: CreateDraft) => void;
+  onCreate: (draft: CreateDraft) => Promise<void>;
 }) {
   const [email, setEmail] = useState("");
   const [name, setName] = useState("");
@@ -648,6 +664,11 @@ function CreateUserForm({
   const [actionGrants, setActionGrants] = useState<string[]>([]);
   const [crmAccess, setCrmAccess] = useState(true);
   const [timing, setTiming] = useState<TimingDraft>(DEFAULT_TIMING);
+  const [saving, setSaving] = useState(false);
+  const close = () => {
+    if (!saving) onCancel();
+  };
+  const dialogRef = useModalFocus<HTMLDivElement>(true, close);
   // Payroll-only staff (no CRM access) have no attendance, so no work timing.
   const employee = isEmployeeRole(role) && crmAccess;
   const timingInvalid = employee && (!timing.start || !timing.end || timing.start === timing.end);
@@ -659,24 +680,36 @@ function CreateUserForm({
     passwordConfirmation.length > 0 && passwordConfirmation !== password;
   const passwordConfirmed =
     password.length >= 6 && passwordConfirmation === password;
+  const roleHint = ROLE_OPTIONS.find((option) => option.value === role)?.hint;
   const ready = !timingInvalid && (crmAccess
     ? Boolean(email.trim()) && passwordConfirmed
     : Boolean(name.trim()) && (!password || passwordConfirmed));
 
+  const submit = async () => {
+    if (!ready || saving) return;
+    setSaving(true);
+    try {
+      await onCreate({ email, password, name, phone, branch, role, grants, actionGrants, crmAccess, timing: employee ? timing : null });
+    } finally {
+      setSaving(false);
+    }
+  };
+
   return (
-    <div className="db-card um-create-card">
-      <div className="db-card-head">
-        <div className="um-create-head">
-          <UserPlus size={16} />
-          <div>
-            <h3 className="db-card-title">Create a user</h3>
-            <p className="db-card-sub">
-              {crmAccess
-                ? "They can sign in as soon as this is saved."
-                : "Added to payroll only. They cannot sign in to the CRM and have no attendance."}
-            </p>
-          </div>
+    <div className="modal-overlay active" onClick={close}>
+    <div ref={dialogRef} className="modal-container" role="dialog" aria-modal="true" aria-labelledby="create-user-title" aria-busy={saving} tabIndex={-1} onClick={(e) => e.stopPropagation()}>
+      <div className="modal-header">
+        <div>
+          <h2 className="modal-title" id="create-user-title">Create a user</h2>
+          <p className="modal-subtitle">
+            {crmAccess
+              ? "They can sign in as soon as this is saved."
+              : "Added to payroll only. They cannot sign in to the CRM and have no attendance."}
+          </p>
         </div>
+        <button type="button" className="modal-close" onClick={close} disabled={saving} aria-label="Close create user">
+          <X size={16} />
+        </button>
       </div>
 
       {/* Two columns of equal-width fields, and every label on the same
@@ -684,7 +717,7 @@ function CreateUserForm({
           over the old `.modal-row-2`: a hint under one field no longer pushes
           its neighbour's input out of line, because the hint sits in the
           field's own row rather than in the grid's. */}
-      <div className="um-form">
+      <div className="modal-body">
         <div className="field-group">
           <Checkbox
             checked={crmAccess}
@@ -791,11 +824,7 @@ function CreateUserForm({
               onChange={setRole}
               ariaLabel="Role"
             />
-            <p className="modal-hint">
-              {role === "admin"
-                ? "Full access, and can edit these permissions."
-                : "Sees only the candidates allocated to them."}
-            </p>
+            {roleHint && <p className="modal-hint">{roleHint}</p>}
           </div>
         </div>
 
@@ -828,18 +857,20 @@ function CreateUserForm({
       </div>
 
       <div className="modal-footer">
-        <button type="button" className="modal-cancel-btn" onClick={onCancel}>
+        <button type="button" className="modal-cancel-btn" onClick={close} disabled={saving}>
           Cancel
         </button>
         <button
           type="button"
           className="db-btn is-primary"
-          disabled={!ready}
-          onClick={() => onCreate({ email, password, name, phone, branch, role, grants, actionGrants, crmAccess, timing: employee ? timing : null })}
+          disabled={!ready || saving}
+          onClick={() => void submit()}
         >
-          <Check size={14} /> Create
+          {saving ? <Loader2 size={14} className="icon-spin" /> : <Check size={14} />}
+          {saving ? "Creating…" : "Create"}
         </button>
       </div>
+    </div>
     </div>
   );
 }
@@ -919,7 +950,7 @@ function EditUserModal({
 
   return (
     <div className="modal-overlay active" onClick={close}>
-      <form ref={dialogRef} className="modal-container is-narrow" role="dialog" aria-modal="true" aria-labelledby="edit-user-title" aria-describedby="edit-user-email" aria-busy={saving} tabIndex={-1} onClick={(e) => e.stopPropagation()} onSubmit={submit}>
+      <form ref={dialogRef} className="modal-container" role="dialog" aria-modal="true" aria-labelledby="edit-user-title" aria-describedby="edit-user-email" aria-busy={saving} tabIndex={-1} onClick={(e) => e.stopPropagation()} onSubmit={submit}>
         <div className="modal-header">
           <div>
             <h2 className="modal-title" id="edit-user-title">Edit account</h2>
@@ -1277,6 +1308,13 @@ function clockLabel(value: string): string {
   return `${((hours + 11) % 12) + 1}:${String(minutes).padStart(2, "0")} ${suffix}`;
 }
 
+/** "2026-07-19" → "Jul 19, 2026", read as a calendar day rather than an instant. */
+function dateLabel(iso: string): string {
+  const [year, month, day] = iso.slice(0, 10).split("-").map(Number);
+  const date = new Date(year, (month || 1) - 1, day || 1);
+  return Number.isNaN(date.getTime()) ? iso : formatDateFull(date);
+}
+
 function todayIso(): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: "Asia/Kolkata" }).format(new Date());
 }
@@ -1294,6 +1332,9 @@ function WorkTimingSection({ user }: { user: ManagedUser }) {
   const [effectiveFrom, setEffectiveFrom] = useState(todayIso());
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
+  // Closed until asked for: the form has its own save, separate from the
+  // account's, and an always-open second "Save" read as part of the main one.
+  const [open, setOpen] = useState(false);
   const [message, setMessage] = useState<{ text: string; error: boolean } | null>(null);
 
   const load = useCallback(async () => {
@@ -1332,7 +1373,8 @@ function WorkTimingSection({ user }: { user: ManagedUser }) {
         reason: reason.trim(),
       });
       setReason("");
-      setMessage({ text: `Work timing saved from ${effectiveFrom}.`, error: false });
+      setMessage({ text: `Work timing saved from ${dateLabel(effectiveFrom)}.`, error: false });
+      setOpen(false);
       await load();
     } catch (err) {
       setMessage({ text: err instanceof Error ? err.message : "Could not save work timing", error: true });
@@ -1344,10 +1386,27 @@ function WorkTimingSection({ user }: { user: ManagedUser }) {
   return (
     <div className="field-group um-work-timing">
       <span className="modal-label"><Clock3 size={12} /> Work timing</span>
+      <div className="um-work-timing-summary">
+        <p className="modal-hint">
+          {timing
+            ? `Currently ${clockLabel(timing.current.start)} – ${clockLabel(timing.current.end)} with a ${timing.current.break_minutes}-minute break.`
+            : message?.error ? "Current timing unavailable." : "Loading…"}
+        </p>
+        <button
+          type="button"
+          className={`ds-ghost-btn is-sm ui-disclosure-toggle ${open ? "is-open" : ""}`}
+          aria-expanded={open}
+          aria-controls="wt-form"
+          onClick={() => setOpen((value) => !value)}
+        >
+          Change work timing <ChevronDown size={14} className="ui-disclosure-caret" aria-hidden="true" />
+        </button>
+      </div>
+      {!open && message && <span className={message.error ? "sh-form-error" : "modal-hint"} role="status">{message.text}</span>}
+      {open && (
+      <div id="wt-form" className="um-work-timing-form ui-disclosure-drop">
       <p className="modal-hint">
-        {timing
-          ? `Currently ${clockLabel(timing.current.start)} – ${clockLabel(timing.current.end)} with a ${timing.current.break_minutes}-minute break.`
-          : "Loading…"}
+        Work timing is saved on its own with the button below — the account&apos;s Save does not include it.
       </p>
       <div className="um-form-grid">
         <div className="field-group">
@@ -1381,11 +1440,13 @@ function WorkTimingSection({ user }: { user: ManagedUser }) {
         <ul className="um-work-timing-history">
           {timing.history.slice(0, 5).map((row) => (
             <li key={row.id}>
-              From {row.effective_from}: {clockLabel(row.shift.start)} – {clockLabel(row.shift.end)}
+              From {dateLabel(row.effective_from)}: {clockLabel(row.shift.start)} – {clockLabel(row.shift.end)}
               {row.reason ? ` · ${row.reason}` : ""}
             </li>
           ))}
         </ul>
+      )}
+      </div>
       )}
     </div>
   );

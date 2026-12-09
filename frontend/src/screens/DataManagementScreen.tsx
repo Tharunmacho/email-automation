@@ -19,7 +19,7 @@
  * no attendance is owed.
  */
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   AlertTriangle,
   Ban,
@@ -64,6 +64,8 @@ import {
   type JobQuestion,
 } from "@/lib/api";
 import { BRANCHES, BRANCHES_CHANGED, sameBranch } from "@/components/ui/BranchSwitch";
+import Checkbox from "@/components/ui/Checkbox";
+import { confirmDialog } from "@/components/ui/ConfirmDialog";
 import DatePicker from "@/components/ui/DatePicker";
 import Select from "@/components/ui/Select";
 import { useModalFocus } from "@/components/ui/useModalFocus";
@@ -91,10 +93,14 @@ export default function DataManagementScreen({ onActivity }: Props) {
   const [countries, setCountries] = useState<CountryRow[]>([]);
   const [questions, setQuestions] = useState<JobQuestion[]>([]);
   const [suppressedNumbers, setSuppressedNumbers] = useState<BotSuppressionNumber[]>([]);
-  const [suppressionPhone, setSuppressionPhone] = useState("");
-  const [suppressionLabel, setSuppressionLabel] = useState("");
-  const [suppressionSaving, setSuppressionSaving] = useState(false);
+  const [addingSuppression, setAddingSuppression] = useState(false);
+  // `loading` is the first fetch only, and replaces the screen. Every later
+  // fetch is `refreshing`: the content stays mounted, so scroll position and
+  // anything half-typed survive a save or a Refresh.
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
+  const [hasData, setHasData] = useState(false);
+  const loadedOnce = useRef(false);
   const [error, setError] = useState<string | null>(null);
 
   const [editingJob, setEditingJob] = useState<JobDesignation | "new" | null>(null);
@@ -107,7 +113,8 @@ export default function DataManagementScreen({ onActivity }: Props) {
   );
 
   const load = useCallback(async () => {
-    setLoading(true);
+    if (loadedOnce.current) setRefreshing(true);
+    else setLoading(true);
     setError(null);
     try {
       const [jobRes, countryRes, questionRes, suppressionRes] = await Promise.all([
@@ -120,10 +127,13 @@ export default function DataManagementScreen({ onActivity }: Props) {
       setCountries(countryRes.items ?? []);
       setQuestions(questionRes.items ?? []);
       setSuppressedNumbers(suppressionRes.items ?? []);
+      loadedOnce.current = true;
+      setHasData(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   }, []);
 
@@ -193,6 +203,12 @@ export default function DataManagementScreen({ onActivity }: Props) {
   };
 
   const retireJob = async (job: JobDesignation) => {
+    if (!(await confirmDialog({
+      title: `Retire “${job.title}”?`,
+      message: "It leaves the job list and the WhatsApp bot. Candidates already on this job keep it on their record.",
+      confirmLabel: "Retire",
+      danger: true,
+    }))) return;
     try {
       await retireJobDesignationAPI(job.id);
       say(`"${job.title}" retired — existing candidates keep it on their record`, "success");
@@ -214,6 +230,12 @@ export default function DataManagementScreen({ onActivity }: Props) {
   };
 
   const retireCountry = async (country: CountryRow) => {
+    if (!(await confirmDialog({
+      title: `Retire ${country.name}?`,
+      message: "It will no longer be offered as a destination.",
+      confirmLabel: "Retire",
+      danger: true,
+    }))) return;
     try {
       await retireCountryAPI(country.id);
       say(`${country.name} retired`, "success");
@@ -244,6 +266,13 @@ export default function DataManagementScreen({ onActivity }: Props) {
   };
 
   const removeQuestion = async (question: JobQuestion) => {
+    const text = question.text.length > 80 ? `${question.text.slice(0, 80)}…` : question.text;
+    if (!(await confirmDialog({
+      title: `Delete the question “${text}”?`,
+      message: "The bot stops asking it. This cannot be undone.",
+      confirmLabel: "Delete",
+      danger: true,
+    }))) return;
     try {
       await deleteJobQuestionAPI(question.id);
       say("Question removed", "success");
@@ -253,25 +282,21 @@ export default function DataManagementScreen({ onActivity }: Props) {
     }
   };
 
-  const addSuppressedNumber = async () => {
-    const phone = suppressionPhone.trim();
-    if (!phone || suppressionSaving) return;
-    setSuppressionSaving(true);
-    try {
-      await addBotSuppressionNumberAPI(phone, suppressionLabel.trim());
-      setSuppressionPhone("");
-      setSuppressionLabel("");
-      say(`${phone} will no longer trigger the recruitment bot`, "success");
-      await load();
-    } catch (err) {
-      say(err instanceof Error ? err.message : "Could not suppress the number", "error");
-    } finally {
-      setSuppressionSaving(false);
-    }
+  /** Throws on failure so the dialog can stay open and say why. */
+  const addSuppressedNumber = async (phone: string, label: string) => {
+    await addBotSuppressionNumberAPI(phone, label);
+    say(`${phone} will no longer trigger the recruitment bot`, "success");
+    setAddingSuppression(false);
+    await load();
   };
 
   const removeSuppressedNumber = async (item: BotSuppressionNumber) => {
-    if (!window.confirm(`Allow bot replies from ${item.phone} again?`)) return;
+    if (!(await confirmDialog({
+      title: `Remove ${item.phone} from bot suppression?`,
+      message: "The bot will answer messages from this number again.",
+      confirmLabel: "Remove",
+      danger: true,
+    }))) return;
     try {
       await deleteBotSuppressionNumberAPI(item.id);
       say(`${item.phone} can trigger the bot again`, "success");
@@ -294,14 +319,19 @@ export default function DataManagementScreen({ onActivity }: Props) {
     );
   }
 
+  // A load that failed before anything arrived has nothing true to show: the
+  // empty states would read "No active jobs" about data that was never fetched.
+  const recruitmentSection = section !== "branches" && section !== "holidays";
+  const showRecruitment = recruitmentSection && hasData;
+
   return (
     <div className="dm-screen">
-      {error && (
+      {error && (recruitmentSection || hasData) && (
         <section className="db-card db-feedback is-error" role="alert">
           <span className="db-feedback-icon"><AlertTriangle size={20} /></span>
           <div><strong>Could not load recruitment data</strong><span>{error}</span></div>
-          <button type="button" className="db-btn" onClick={() => void load()}>
-            <RefreshCw size={14} /> Try again
+          <button type="button" className="db-btn" onClick={() => void load()} disabled={refreshing}>
+            <RefreshCw size={14} className={refreshing ? "icon-spin" : undefined} /> Try again
           </button>
         </section>
       )}
@@ -310,7 +340,7 @@ export default function DataManagementScreen({ onActivity }: Props) {
         <div>
           <h1 className="ds-head-title">Data management</h1>
           <p className="ds-head-sub">
-            Recruitment choices, screening questions, CV rules, and bot suppression numbers.
+            Jobs, destinations, screening questions, CV rules, bot suppression numbers, office branches, and holidays.
           </p>
         </div>
 
@@ -356,13 +386,24 @@ export default function DataManagementScreen({ onActivity }: Props) {
             </button>
           </div>
 
-          <button type="button" className="ds-ghost-btn" onClick={() => void load()} title="Refresh">
-            <RefreshCw size={15} /> Refresh
+          <button
+            type="button"
+            className="ds-ghost-btn"
+            onClick={() => void load()}
+            title="Refresh"
+            disabled={refreshing}
+            aria-busy={refreshing}
+          >
+            <RefreshCw size={15} className={refreshing ? "icon-spin" : undefined} />{" "}
+            {refreshing ? "Refreshing…" : "Refresh"}
           </button>
         </div>
       </header>
 
-      <div className="ds-stats dm-stats" aria-label="Configuration summary">
+      {/* None of these readings describe branches or holidays, so the strip
+          steps aside on those two tabs. */}
+      {showRecruitment && (
+      <div className="ds-stats is-five dm-stats" aria-label="Configuration summary">
         <section className="ds-stat is-static">
           <span className="ds-stat-top">
             <span className="ds-stat-label">Active jobs</span>
@@ -404,8 +445,9 @@ export default function DataManagementScreen({ onActivity }: Props) {
           <span className="ds-stat-foot">Senders the bot will leave unanswered</span>
         </section>
       </div>
+      )}
 
-      {section === "jobs" && (
+      {showRecruitment && section === "jobs" && (
         <>
           {/* ---- Jobs ------------------------------------------------- */}
           <section className="db-card dm-panel">
@@ -460,8 +502,7 @@ export default function DataManagementScreen({ onActivity }: Props) {
                           <tr key={job.id}>
                             <td>
                               <span className="dm-primary-cell">
-                                <strong>{job.title}</strong>
-                                <small>ID: {job.id}</small>
+                                <strong title={`ID: ${job.id}`}>{job.title}</strong>
                               </span>
                             </td>
                             <td>
@@ -472,8 +513,11 @@ export default function DataManagementScreen({ onActivity }: Props) {
                                   <Smartphone size={12} /> shown
                                 </span>
                               ) : (
-                                <span className="dm-pill is-off" title="Past the ninth row">
-                                  below cut
+                                <span
+                                  className="dm-pill is-off"
+                                  title={`The bot lists only the first ${BOT_VISIBLE_ROWS} jobs. Give this one a lower position to show it.`}
+                                >
+                                  not shown — list full
                                 </span>
                               )}
                             </td>
@@ -619,6 +663,7 @@ export default function DataManagementScreen({ onActivity }: Props) {
                                   type="button"
                                   className="db-btn is-danger"
                                   onClick={() => void retireCountry(country)}
+                                  title="Retire this destination"
                                   aria-label={`Retire ${country.name}`}
                                 >
                                   <Trash2 size={13} />
@@ -648,7 +693,7 @@ export default function DataManagementScreen({ onActivity }: Props) {
         </>
       )}
 
-      {section === "questions" && (
+      {showRecruitment && section === "questions" && (
         <section className="db-card dm-panel">
           <div className="db-card-head dm-panel-head">
             <div className="dm-panel-title">
@@ -726,6 +771,7 @@ export default function DataManagementScreen({ onActivity }: Props) {
                                 type="button"
                                 className="db-btn is-danger"
                                 onClick={() => void removeQuestion(question)}
+                                title="Delete this question"
                                 aria-label={`Delete question: ${question.text}`}
                               >
                                 <Trash2 size={13} />
@@ -760,7 +806,7 @@ export default function DataManagementScreen({ onActivity }: Props) {
 
       {section === "holidays" && <HolidaysPanel onActivity={onActivity} />}
 
-      {section === "suppression" && (
+      {showRecruitment && section === "suppression" && (
         <section className="db-card dm-panel">
           <div className="db-card-head dm-panel-head">
             <div className="dm-panel-title">
@@ -770,43 +816,18 @@ export default function DataManagementScreen({ onActivity }: Props) {
                 <p>Messages from these mobile numbers are ignored before a bot conversation starts.</p>
               </div>
             </div>
+            <button
+              type="button"
+              className="db-btn is-primary"
+              onClick={() => setAddingSuppression(true)}
+            >
+              <Plus size={14} /> Add number
+            </button>
           </div>
           <div className="db-card-body">
             <div className="db-card-sub">
               Add personal, vendor, former staff, or test numbers that must never receive the
               recruitment flow. Formatting and country-code differences are normalized automatically.
-            </div>
-
-            <div className="dm-suppression-add">
-              <label>
-                <span>Mobile number</span>
-                <input
-                  className="modal-input"
-                  type="tel"
-                  value={suppressionPhone}
-                  onChange={(event) => setSuppressionPhone(event.target.value)}
-                  placeholder="+91 98765 43210"
-                  disabled={suppressionSaving}
-                />
-              </label>
-              <label>
-                <span>Label (optional)</span>
-                <input
-                  className="modal-input"
-                  value={suppressionLabel}
-                  onChange={(event) => setSuppressionLabel(event.target.value)}
-                  placeholder="Example: Former staff"
-                  disabled={suppressionSaving}
-                />
-              </label>
-              <button
-                type="button"
-                className="db-btn is-primary"
-                onClick={() => void addSuppressedNumber()}
-                disabled={!suppressionPhone.trim() || suppressionSaving}
-              >
-                <Plus size={14} /> {suppressionSaving ? "Adding…" : "Add number"}
-              </button>
             </div>
 
             {suppressedNumbers.length > 0 ? (
@@ -850,6 +871,13 @@ export default function DataManagementScreen({ onActivity }: Props) {
             )}
           </div>
         </section>
+      )}
+
+      {addingSuppression && (
+        <SuppressionDialog
+          onCancel={() => setAddingSuppression(false)}
+          onAdd={addSuppressedNumber}
+        />
       )}
 
       {editingJob && (
@@ -917,6 +945,7 @@ function JobEditor({
   const [order, setOrder] = useState(job?.bot_order ?? 50);
   const [defaultRequired, setDefaultRequired] = useState(job?.cv_required_default ?? true);
   const [overrides, setOverrides] = useState<Record<string, boolean>>(job?.cv_overrides ?? {});
+  const [saving, setSaving] = useState(false);
   const dialogRef = useModalFocus<HTMLDivElement>(true, onCancel);
 
   /**
@@ -972,18 +1001,12 @@ function JobEditor({
 
         <div className="modal-row-2">
           <div className="field-group">
-            <label className="modal-label">
-              <input
-                type="checkbox"
-                checked={botVisible}
-                onChange={(e) => setBotVisible(e.target.checked)}
-              />{" "}
-              Offer it in the WhatsApp bot
-            </label>
-            <div className="modal-hint">
-              Nine jobs are shown, in this order. A candidate whose job is not listed types it
-              under “Other”.
-            </div>
+            <Checkbox
+              checked={botVisible}
+              onChange={setBotVisible}
+              label="Offer it in the WhatsApp bot"
+              hint="Nine jobs are shown, in this order. A candidate whose job is not listed types it under “Other”."
+            />
           </div>
           <div className="field-group">
             <label className="modal-label" htmlFor="job-order">
@@ -1057,20 +1080,22 @@ function JobEditor({
         <button
           type="button"
           className="db-btn is-primary"
-          disabled={!title.trim()}
+          disabled={!title.trim() || saving}
           onClick={() =>
-            void onSave({
-              ...(job ? { id: job.id } : {}),
-              title,
-              active: true,
-              bot_visible: botVisible,
-              bot_order: order,
-              cv_required_default: defaultRequired,
-              cv_overrides: overrides,
-            })
+            void runSave(saving, setSaving, () =>
+              onSave({
+                ...(job ? { id: job.id } : {}),
+                title,
+                active: true,
+                bot_visible: botVisible,
+                bot_order: order,
+                cv_required_default: defaultRequired,
+                cv_overrides: overrides,
+              }),
+            )
           }
         >
-          <Check size={14} /> Save
+          <Check size={14} /> {saving ? "Saving…" : "Save"}
         </button>
       </div>
     </div>
@@ -1084,8 +1109,9 @@ function CountryEditor({
 }: {
   country: CountryRow | null;
   onCancel: () => void;
-  onSave: (draft: { id?: string; name: string; bot_visible: boolean; bot_order: number }) => void;
+  onSave: (draft: { id?: string; name: string; bot_visible: boolean; bot_order: number }) => void | Promise<void>;
 }) {
+  const [saving, setSaving] = useState(false);
   const [name, setName] = useState(country?.name ?? "");
   const [botVisible, setBotVisible] = useState(country?.bot_visible ?? true);
   const [order, setOrder] = useState(country?.bot_order ?? 50);
@@ -1121,14 +1147,11 @@ function CountryEditor({
 
         <div className="modal-row-2">
           <div className="field-group">
-            <label className="modal-label">
-              <input
-                type="checkbox"
-                checked={botVisible}
-                onChange={(e) => setBotVisible(e.target.checked)}
-              />{" "}
-              Offer it in the WhatsApp bot
-            </label>
+            <Checkbox
+              checked={botVisible}
+              onChange={setBotVisible}
+              label="Offer it in the WhatsApp bot"
+            />
           </div>
           <div className="field-group">
             <label className="modal-label" htmlFor="country-order">
@@ -1152,17 +1175,19 @@ function CountryEditor({
         <button
           type="button"
           className="db-btn is-primary"
-          disabled={!name.trim()}
+          disabled={!name.trim() || saving}
           onClick={() =>
-            onSave({
-              ...(country ? { id: country.id } : {}),
-              name,
-              bot_visible: botVisible,
-              bot_order: order,
-            })
+            void runSave(saving, setSaving, () =>
+              onSave({
+                ...(country ? { id: country.id } : {}),
+                name,
+                bot_visible: botVisible,
+                bot_order: order,
+              }),
+            )
           }
         >
-          <Check size={14} /> Save
+          <Check size={14} /> {saving ? "Saving…" : "Save"}
         </button>
       </div>
     </div>
@@ -1189,8 +1214,9 @@ function QuestionEditor({
   question: JobQuestion | null;
   jobs: JobDesignation[];
   onCancel: () => void;
-  onSave: (draft: QuestionDraft) => void;
+  onSave: (draft: QuestionDraft) => void | Promise<void>;
 }) {
+  const [saving, setSaving] = useState(false);
   const [jobId, setJobId] = useState(question?.job_id ?? jobs[0]?.id ?? "");
   const [text, setText] = useState(question?.text ?? "");
   const [kind, setKind] = useState<"text" | "choice">(question?.kind ?? "text");
@@ -1297,14 +1323,11 @@ function QuestionEditor({
         )}
 
         <div className="field-group">
-          <label className="modal-label">
-            <input
-              type="checkbox"
-              checked={required}
-              onChange={(e) => setRequired(e.target.checked)}
-            />{" "}
-            The candidate must answer it
-          </label>
+          <Checkbox
+            checked={required}
+            onChange={setRequired}
+            label="The candidate must answer it"
+          />
         </div>
       </div>
 
@@ -1315,21 +1338,23 @@ function QuestionEditor({
         <button
           type="button"
           className="db-btn is-primary"
-          disabled={!text.trim() || !jobId || (kind === "choice" && choiceList.length === 0)}
+          disabled={!text.trim() || !jobId || (kind === "choice" && choiceList.length === 0) || saving}
           onClick={() =>
-            onSave({
-              ...(question ? { id: question.id } : {}),
-              job_id: jobId,
-              text,
-              kind,
-              choices: choiceList,
-              required,
-              order,
-              active: true,
-            })
+            void runSave(saving, setSaving, () =>
+              onSave({
+                ...(question ? { id: question.id } : {}),
+                job_id: jobId,
+                text,
+                kind,
+                choices: choiceList,
+                required,
+                order,
+                active: true,
+              }),
+            )
           }
         >
-          <Check size={14} /> Save
+          <Check size={14} /> {saving ? "Saving…" : "Save"}
         </button>
       </div>
     </div>
@@ -1338,13 +1363,199 @@ function QuestionEditor({
 
 
 /**
+ * Runs an editor's save once: a second click while the first is in flight is
+ * dropped rather than posted again. The caller reports its own errors and
+ * closes the editor on success.
+ */
+async function runSave(
+  saving: boolean,
+  setSaving: (next: boolean) => void,
+  save: () => void | Promise<void>,
+) {
+  if (saving) return;
+  setSaving(true);
+  try {
+    await save();
+  } finally {
+    setSaving(false);
+  }
+}
+
+/**
+ * The small "add one thing" dialog shared by suppression numbers, branches and
+ * holidays, so adding looks the same here as it does for jobs and countries.
+ * `onSubmit` throws to keep the dialog open with the reason shown.
+ */
+function AddDialog({
+  title,
+  submitLabel,
+  canSubmit,
+  onCancel,
+  onSubmit,
+  children,
+}: {
+  title: string;
+  submitLabel: string;
+  canSubmit: boolean;
+  onCancel: () => void;
+  onSubmit: () => Promise<void>;
+  children: (state: { saving: boolean; submit: () => void }) => ReactNode;
+}) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const dialogRef = useModalFocus<HTMLDivElement>(true, onCancel);
+  const titleId = useId();
+
+  const submit = () => {
+    if (!canSubmit || saving) return;
+    setSaving(true);
+    setError(null);
+    onSubmit()
+      .catch((err) => setError(err instanceof Error ? err.message : "Could not save. Try again."))
+      .finally(() => setSaving(false));
+  };
+
+  return (
+    <div className="cm-overlay active" onClick={onCancel}>
+      <div
+        ref={dialogRef}
+        className="cm-dialog dm-dialog is-compact"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        tabIndex={-1}
+        onClick={(event) => event.stopPropagation()}
+      >
+        <div className="modal-header">
+          <h2 className="modal-title" id={titleId}>{title}</h2>
+          <button type="button" className="modal-close" onClick={onCancel} aria-label="Close">
+            <X size={16} />
+          </button>
+        </div>
+        <div className="modal-body">
+          {children({ saving, submit })}
+          {error && <p className="sh-form-error" role="alert">{error}</p>}
+        </div>
+        <div className="modal-footer">
+          <button type="button" className="modal-cancel-btn" onClick={onCancel}>
+            Cancel
+          </button>
+          <button
+            type="button"
+            className="db-btn is-primary"
+            onClick={submit}
+            disabled={!canSubmit || saving}
+          >
+            <Plus size={14} /> {saving ? "Adding…" : submitLabel}
+          </button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function SuppressionDialog({
+  onCancel,
+  onAdd,
+}: {
+  onCancel: () => void;
+  onAdd: (phone: string, label: string) => Promise<void>;
+}) {
+  const [phone, setPhone] = useState("");
+  const [label, setLabel] = useState("");
+
+  return (
+    <AddDialog
+      title="Add a suppressed number"
+      submitLabel="Add number"
+      canSubmit={Boolean(phone.trim())}
+      onCancel={onCancel}
+      onSubmit={() => onAdd(phone.trim(), label.trim())}
+    >
+      {({ saving, submit }) => (
+        <>
+          <div className="field-group">
+            <label className="modal-label" htmlFor="suppression-phone">Mobile number</label>
+            <input
+              id="suppression-phone"
+              className="modal-input"
+              type="tel"
+              value={phone}
+              onChange={(event) => setPhone(event.target.value)}
+              onKeyDown={(event) => { if (event.key === "Enter") submit(); }}
+              placeholder="+91 98765 43210"
+              disabled={saving}
+              data-dialog-initial-focus
+            />
+            <div className="modal-hint">
+              Formatting and country-code differences are normalized automatically.
+            </div>
+          </div>
+          <div className="field-group">
+            <label className="modal-label" htmlFor="suppression-label">Label (optional)</label>
+            <input
+              id="suppression-label"
+              className="modal-input"
+              value={label}
+              onChange={(event) => setLabel(event.target.value)}
+              onKeyDown={(event) => { if (event.key === "Enter") submit(); }}
+              placeholder="Example: Former staff"
+              disabled={saving}
+            />
+          </div>
+        </>
+      )}
+    </AddDialog>
+  );
+}
+
+function BranchDialog({
+  onCancel,
+  onAdd,
+}: {
+  onCancel: () => void;
+  onAdd: (name: string) => Promise<void>;
+}) {
+  const [name, setName] = useState("");
+
+  return (
+    <AddDialog
+      title="Add a branch"
+      submitLabel="Add branch"
+      canSubmit={Boolean(name.trim())}
+      onCancel={onCancel}
+      onSubmit={() => onAdd(name.trim())}
+    >
+      {({ saving, submit }) => (
+        <div className="field-group">
+          <label className="modal-label" htmlFor="branch-name">Branch name</label>
+          <input
+            id="branch-name"
+            className="modal-input"
+            value={name}
+            onChange={(event) => setName(event.target.value)}
+            onKeyDown={(event) => { if (event.key === "Enter") submit(); }}
+            placeholder="Example: Anna Nagar"
+            maxLength={100}
+            disabled={saving}
+            data-dialog-initial-focus
+          />
+          <div className="modal-hint">
+            It appears in every branch dropdown in User Management, Attendance and Payroll.
+          </div>
+        </div>
+      )}
+    </AddDialog>
+  );
+}
+
+/**
  * The offices employees belong to. Every branch dropdown in User Management,
  * Attendance and Payroll lists these; the two original branches are fixed.
  */
 function BranchesPanel({ onActivity }: Props) {
   const [branches, setBranches] = useState<string[]>([...BRANCHES]);
-  const [name, setName] = useState("");
-  const [saving, setSaving] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -1362,24 +1573,21 @@ function BranchesPanel({ onActivity }: Props) {
     window.dispatchEvent(new Event(BRANCHES_CHANGED));
   };
 
-  const add = async () => {
-    if (!name.trim() || saving) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const result = await createBranch(name.trim());
-      changed(result.items);
-      onActivity?.(`Branch ${result.name} added`, "success");
-      setName("");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not add the branch");
-    } finally {
-      setSaving(false);
-    }
+  /** Throws on failure so the dialog can stay open and say why. */
+  const add = async (name: string) => {
+    const result = await createBranch(name);
+    changed(result.items);
+    onActivity?.(`Branch ${result.name} added`, "success");
+    setAdding(false);
   };
 
   const remove = async (branch: string) => {
-    if (!window.confirm(`Remove the ${branch} branch?`)) return;
+    if (!(await confirmDialog({
+      title: `Remove the ${branch} branch?`,
+      message: "It will no longer be offered in the branch dropdowns.",
+      confirmLabel: "Remove",
+      danger: true,
+    }))) return;
     setError(null);
     try {
       const result = await deleteBranch(branch);
@@ -1391,6 +1599,7 @@ function BranchesPanel({ onActivity }: Props) {
   };
 
   return (
+    <>
     <section className="db-card dm-panel">
       <div className="db-card-head dm-panel-head">
         <div className="dm-panel-title">
@@ -1400,30 +1609,11 @@ function BranchesPanel({ onActivity }: Props) {
             <p>The offices staff are assigned to. Every branch dropdown in the CRM lists these.</p>
           </div>
         </div>
+        <button type="button" className="db-btn is-primary" onClick={() => setAdding(true)}>
+          <Plus size={14} /> Add branch
+        </button>
       </div>
       <div className="db-card-body">
-        <div className="dm-suppression-add">
-          <label>
-            <span>Branch name</span>
-            <input
-              className="modal-input"
-              value={name}
-              onChange={(event) => setName(event.target.value)}
-              onKeyDown={(event) => { if (event.key === "Enter") void add(); }}
-              placeholder="Example: Anna Nagar"
-              maxLength={100}
-              disabled={saving}
-            />
-          </label>
-          <button
-            type="button"
-            className="db-btn is-primary"
-            onClick={() => void add()}
-            disabled={!name.trim() || saving}
-          >
-            <Plus size={14} /> {saving ? "Adding…" : "Add branch"}
-          </button>
-        </div>
         {error && <p className="sh-form-error" role="alert">{error}</p>}
         <div className="dm-table-frame">
           <table className="dm-table is-register">
@@ -1461,6 +1651,8 @@ function BranchesPanel({ onActivity }: Props) {
         </div>
       </div>
     </section>
+    {adding && <BranchDialog onCancel={() => setAdding(false)} onAdd={add} />}
+    </>
   );
 }
 
@@ -1541,14 +1733,9 @@ function nextOccurrence([month, day]: [number, number]): string {
 function HolidaysPanel({ onActivity }: Props) {
   const [holidays, setHolidays] = useState<GovernmentHoliday[]>([]);
   const [builtin, setBuiltin] = useState<BuiltinHoliday[]>([]);
-  const [day, setDay] = useState("");
-  const [choice, setChoice] = useState("");
-  const [customName, setCustomName] = useState("");
-  const [saving, setSaving] = useState(false);
+  const [adding, setAdding] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-
-  const name = choice === OTHER_HOLIDAY ? customName.trim() : choice;
 
   useEffect(() => {
     let live = true;
@@ -1565,35 +1752,21 @@ function HolidaysPanel({ onActivity }: Props) {
     };
   }, []);
 
-  /** Picking a fixed-date holiday fills in its next date, unless one is already chosen. */
-  const chooseName = (value: string) => {
-    setChoice(value);
-    const fixed = INDIAN_HOLIDAYS.find((holiday) => holiday.name === value)?.fixed;
-    if (fixed && !day) setDay(nextOccurrence(fixed));
-  };
-
-  const clash = day ? holidays.find((holiday) => holiday.date === day) ?? null : null;
-
-  const add = async () => {
-    if (!day || !name || saving || clash) return;
-    setSaving(true);
-    setError(null);
-    try {
-      const result = await createHoliday(day, name);
-      setHolidays(result.items);
-      onActivity?.(`${result.holiday.name} declared a holiday`, "success");
-      setDay("");
-      setChoice("");
-      setCustomName("");
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not add the holiday");
-    } finally {
-      setSaving(false);
-    }
+  /** Throws on failure so the dialog can stay open and say why. */
+  const add = async (day: string, name: string) => {
+    const result = await createHoliday(day, name);
+    setHolidays(result.items);
+    onActivity?.(`${result.holiday.name} declared a holiday`, "success");
+    setAdding(false);
   };
 
   const remove = async (holiday: GovernmentHoliday) => {
-    if (!window.confirm(`Remove ${holiday.name} (${formatHolidayDate(holiday.date)}) as a holiday?`)) return;
+    if (!(await confirmDialog({
+      title: `Remove ${holiday.name} as a holiday?`,
+      message: `${formatHolidayDate(holiday.date)} will no longer be treated as a holiday.`,
+      confirmLabel: "Remove",
+      danger: true,
+    }))) return;
     setError(null);
     try {
       const result = await deleteHoliday(holiday.id);
@@ -1605,6 +1778,7 @@ function HolidaysPanel({ onActivity }: Props) {
   };
 
   return (
+    <>
     <section className="db-card dm-panel">
       <div className="db-card-head dm-panel-head">
         <div className="dm-panel-title">
@@ -1617,63 +1791,20 @@ function HolidaysPanel({ onActivity }: Props) {
             </p>
           </div>
         </div>
+        <button type="button" className="db-btn is-primary" onClick={() => setAdding(true)}>
+          <Plus size={14} /> Declare holiday
+        </button>
       </div>
       <div className="db-card-body">
-        <div className={`dm-holiday-add ${choice === OTHER_HOLIDAY ? "has-other" : ""}`}>
-          <div className="dm-holiday-field">
-            <span>Holiday</span>
-            <Select
-              value={choice}
-              options={HOLIDAY_OPTIONS}
-              onChange={chooseName}
-              placeholder="Choose a holiday"
-              ariaLabel="Holiday name"
-              disabled={saving}
-            />
-          </div>
-          {choice === OTHER_HOLIDAY && (
-            <label className="dm-holiday-field">
-              <span>Holiday name</span>
-              <input
-                className="modal-input"
-                value={customName}
-                onChange={(event) => setCustomName(event.target.value)}
-                onKeyDown={(event) => { if (event.key === "Enter") void add(); }}
-                placeholder="Example: Local body election"
-                maxLength={120}
-                disabled={saving}
-                autoFocus
-              />
-            </label>
-          )}
-          <div className="dm-holiday-field">
-            <span>Date</span>
-            <DatePicker
-              value={day}
-              onChange={setDay}
-              placeholder="Pick the holiday date"
-              ariaLabel="Holiday date"
-              disabled={saving}
-            />
-          </div>
-          <button
-            type="button"
-            className="db-btn is-primary"
-            onClick={() => void add()}
-            disabled={!day || !name || saving || Boolean(clash)}
-          >
-            <Plus size={14} /> {saving ? "Adding…" : "Declare holiday"}
-          </button>
-        </div>
-        {clash && (
-          <p className="dm-holiday-note" role="status">
-            {formatHolidayDate(clash.date)} is already declared as {clash.name}.
-          </p>
-        )}
         {error && <p className="sh-form-error" role="alert">{error}</p>}
 
         <h4 className="dm-holiday-heading">Declared holidays</h4>
-        {loading ? null : holidays.length === 0 ? (
+        {loading ? (
+          <div className="dm-inline-loading" role="status" aria-live="polite">
+            <span className="app-boot-spinner" aria-hidden="true" />
+            Loading holidays…
+          </div>
+        ) : holidays.length === 0 ? (
           <div className="ds-empty-state dm-empty">
             <CalendarDays size={28} />
             <h3>No government holidays declared yet</h3>
@@ -1748,5 +1879,91 @@ function HolidaysPanel({ onActivity }: Props) {
         )}
       </div>
     </section>
+    {adding && (
+      <HolidayDialog holidays={holidays} onCancel={() => setAdding(false)} onAdd={add} />
+    )}
+    </>
+  );
+}
+
+function HolidayDialog({
+  holidays,
+  onCancel,
+  onAdd,
+}: {
+  holidays: GovernmentHoliday[];
+  onCancel: () => void;
+  onAdd: (day: string, name: string) => Promise<void>;
+}) {
+  const [day, setDay] = useState("");
+  const [choice, setChoice] = useState("");
+  const [customName, setCustomName] = useState("");
+
+  const name = choice === OTHER_HOLIDAY ? customName.trim() : choice;
+
+  /** Picking a fixed-date holiday fills in its next date, unless one is already chosen. */
+  const chooseName = (value: string) => {
+    setChoice(value);
+    const fixed = INDIAN_HOLIDAYS.find((holiday) => holiday.name === value)?.fixed;
+    if (fixed && !day) setDay(nextOccurrence(fixed));
+  };
+
+  const clash = day ? holidays.find((holiday) => holiday.date === day) ?? null : null;
+
+  return (
+    <AddDialog
+      title="Declare a holiday"
+      submitLabel="Declare holiday"
+      canSubmit={Boolean(day && name && !clash)}
+      onCancel={onCancel}
+      onSubmit={() => onAdd(day, name)}
+    >
+      {({ saving, submit }) => (
+        <>
+          <div className="dm-dialog-field">
+            <span className="modal-label">Holiday</span>
+            <Select
+              value={choice}
+              options={HOLIDAY_OPTIONS}
+              onChange={chooseName}
+              placeholder="Choose a holiday"
+              ariaLabel="Holiday name"
+              disabled={saving}
+            />
+          </div>
+          {choice === OTHER_HOLIDAY && (
+            <div className="field-group">
+              <label className="modal-label" htmlFor="holiday-custom-name">Holiday name</label>
+              <input
+                id="holiday-custom-name"
+                className="modal-input"
+                value={customName}
+                onChange={(event) => setCustomName(event.target.value)}
+                onKeyDown={(event) => { if (event.key === "Enter") submit(); }}
+                placeholder="Example: Local body election"
+                maxLength={120}
+                disabled={saving}
+                autoFocus
+              />
+            </div>
+          )}
+          <div className="dm-dialog-field">
+            <span className="modal-label">Date</span>
+            <DatePicker
+              value={day}
+              onChange={setDay}
+              placeholder="Pick the holiday date"
+              ariaLabel="Holiday date"
+              disabled={saving}
+            />
+          </div>
+          {clash && (
+            <p className="dm-holiday-note" role="status">
+              {formatHolidayDate(clash.date)} is already declared as {clash.name}.
+            </p>
+          )}
+        </>
+      )}
+    </AddDialog>
   );
 }

@@ -77,12 +77,11 @@ function MiniChart({ points, label, kind = "line", max }: { points: Point[]; lab
   </div>;
 }
 
-function Metric({ label, value, hint, children, title, description, onClick }: { label: string; value: string; hint?: ReactNode; children: ReactNode; title: string; description: string; onClick: () => void }) {
+function Metric({ label, value, hint, children, title, onClick }: { label: string; value: string; hint?: ReactNode; children: ReactNode; title: string; onClick: () => void }) {
   return <article className={styles.metric}>
     <div className={styles.metricHeader}><p className={styles.metricLabel}>{label}</p><div className={styles.metricReading}><strong>{value}</strong>{hint}</div></div>
     <div className={styles.visual}>{children}</div>
     <button type="button" className={styles.metricCaption} onClick={onClick}><span>{title}</span><ArrowRight size={13} /></button>
-    <p className={styles.metricDescription}>{description}</p>
   </article>;
 }
 
@@ -136,6 +135,9 @@ export default function OverviewScreen({ candidates, onNavigate, onOpenCandidate
       { label: "Agents", value: pool.filter((candidate) => candidate.source === "agent").length },
     ], workload: tally((candidate) => candidate.assigned_staff_name || (candidate.assigned_staff_id ? "Assigned team" : null)), destinations: tally((candidate) => candidate.job?.country?.selected_names?.[0] || candidate.job?.country?.destination_country || null) };
   }, [candidates, period, anchor]);
+  // The channel that brought in the most candidates. The intake total already
+  // heads the card beside this one, so this card leads with what only it knows.
+  const topSource = metrics.sources.reduce<{ label: string; value: number } | null>((best, item) => (item.value > (best?.value ?? 0) ? item : best), null);
   const recent = useMemo(() => [...metrics.pool].sort((a, b) => (b.created_at || "").localeCompare(a.created_at || "")).filter((candidate) => [candidateNameOf(candidate), candidate.profile?.current_designation, candidate.profile?.email].join(" ").toLowerCase().includes(query.toLowerCase())).slice(0, 5), [metrics.pool, query]);
 
   if (!mounted) return <DashboardSkeleton />;
@@ -147,20 +149,20 @@ export default function OverviewScreen({ candidates, onNavigate, onOpenCandidate
         <div className={styles.headActions}><div className={styles.period}><Select value={period} onChange={(value) => setPeriod(value as Period)} ariaLabel="Reporting period" options={[{ value: "year", label: "This year" }, { value: "quarter", label: "Last 90 days" }, { value: "month", label: "Last 30 days" }, { value: "all", label: "All time" }]} /></div><button type="button" className={styles.addButton} onClick={() => onNavigate("candidate-entry")}><Plus size={15} />Add candidate</button></div>
       </header>
       <div className={styles.metricGrid}>
-        <Metric label="Total Candidates" value={formatInt(metrics.total)} hint={<Trend percent={metrics.percent} />} title="Candidate Growth Pattern" description="See how your candidate pool grows over time" onClick={() => onNavigate("candidates")}><MiniChart points={metrics.growth} label="Cumulative candidate intake" kind="area" /></Metric>
-        <Metric label="Candidate Distribution" value={formatInt(metrics.total)} hint={<span className={styles.metricHint}>across sourcing channels</span>} title="Sourcing Channel Breakdown" description="See which channels bring in the most candidates" onClick={() => onNavigate("sourcing")}><Distribution items={metrics.sources} /></Metric>
-        <Metric label="Profile Verification" value={`${metrics.ratio(metrics.verified)}%`} hint={<span className={styles.metricHint}>{formatInt(metrics.verified)} verified profiles</span>} title="Profile Quality Insights" description="Monitor verified profiles and review quality over time" onClick={() => onNavigate("candidates")}><MiniChart points={metrics.quality} label="Verification rate by intake period" kind="step" max={100} /></Metric>
-        <Metric label="Recruitment Pipeline" value={formatInt(metrics.pipelineCount)} hint={<span className={styles.metricHint}>submitted through placement</span>} title="Recruitment Performance" description="Follow candidates from submission through placement" onClick={() => onNavigate("job-orders")}><MiniChart points={metrics.pipeline} label="Recruitment pipeline by intake period" /></Metric>
+        <Metric label="Total Candidates" value={formatInt(metrics.total)} hint={<Trend percent={metrics.percent} />} title="Candidate Growth Pattern" onClick={() => onNavigate("candidates")}><MiniChart points={metrics.growth} label="Cumulative candidate intake" kind="area" /></Metric>
+        <Metric label="Candidate Distribution" value={topSource ? `${metrics.ratio(topSource.value)}%` : "—"} hint={<span className={styles.metricHint}>{topSource ? `from ${topSource.label}, the top channel` : "no candidates in this period"}</span>} title="Sourcing Channel Breakdown" onClick={() => onNavigate("sourcing")}><Distribution items={metrics.sources} /></Metric>
+        <Metric label="Profile Verification" value={`${metrics.ratio(metrics.verified)}%`} hint={<span className={styles.metricHint}>{formatInt(metrics.verified)} verified profiles</span>} title="Profile Quality Insights" onClick={() => onNavigate("candidates")}><MiniChart points={metrics.quality} label="Verification rate by intake period" kind="step" max={100} /></Metric>
+        <Metric label="Recruitment Pipeline" value={formatInt(metrics.pipelineCount)} hint={<span className={styles.metricHint}>submitted through placement</span>} title="Recruitment Performance" onClick={() => onNavigate("job-orders")}><MiniChart points={metrics.pipeline} label="Recruitment pipeline by intake period" /></Metric>
       </div>
     </section>
 
     <section className={styles.teamSection}>
       <header className={styles.sectionHead}><div><h2>Team Productivity & Goals</h2><p>Monitor profile review progress and team efficiency</p></div><button type="button" className={styles.textLink} onClick={() => onNavigate("staff")}>View team<ArrowRight size={13} /></button></header>
       <div className={styles.metricGrid}>
-        <Metric label="Review Completion" value={`${metrics.ratio(metrics.reviewed)}%`} hint={<span className={styles.metricHint}>{formatInt(metrics.total - metrics.reviewed)} awaiting review</span>} title="Candidate Review Progress" description="Keep profile reviews moving and clear pending work" onClick={() => onNavigate("assigned-candidates")}><MiniChart points={metrics.reviews} label="Reviewed candidates by intake period" kind="bars" /></Metric>
-        <Metric label="Allocation Coverage" value={`${metrics.ratio(metrics.allocated)}%`} hint={<span className={styles.metricHint}>{formatInt(metrics.total - metrics.allocated)} unassigned</span>} title="Assignment Coverage" description="Make sure every candidate has a recruiter to support them" onClick={() => onNavigate("staff")}><Ring percent={metrics.ratio(metrics.allocated)} label="allocated" color="#62c9f5" /></Metric>
-        <Metric label="Recruiter Workload" value={formatInt(metrics.allocated)} hint={<span className={styles.metricHint}>assigned candidates</span>} title="Team Workload Balance" description="See how candidates are distributed across your team" onClick={() => onNavigate("staff")}><RankedBars items={metrics.workload} empty="No candidates allocated yet" /></Metric>
-        <Metric label="Destination Insights" value={formatInt(metrics.destinations.length)} hint={<span className={styles.metricHint}>preferred destinations</span>} title="Country Demand Overview" description="Understand where your candidates are looking to work" onClick={() => onNavigate("data-management")}><RankedBars items={metrics.destinations} empty="No destination preferences yet" colors={["#f58b32", "#f5b76e", "#f5ce4f", "#d9d5cb"]} /></Metric>
+        <Metric label="Review Completion" value={`${metrics.ratio(metrics.reviewed)}%`} hint={<span className={styles.metricHint}>{formatInt(metrics.total - metrics.reviewed)} awaiting review</span>} title="Candidate Review Progress" onClick={() => onNavigate("assigned-candidates")}><MiniChart points={metrics.reviews} label="Reviewed candidates by intake period" kind="bars" /></Metric>
+        <Metric label="Allocation Coverage" value={`${metrics.ratio(metrics.allocated)}%`} hint={<span className={styles.metricHint}>{formatInt(metrics.total - metrics.allocated)} unassigned</span>} title="Assignment Coverage" onClick={() => onNavigate("staff")}><Ring percent={metrics.ratio(metrics.allocated)} label="allocated" color="#62c9f5" /></Metric>
+        <Metric label="Recruiter Workload" value={formatInt(metrics.allocated)} hint={<span className={styles.metricHint}>assigned candidates</span>} title="Team Workload Balance" onClick={() => onNavigate("staff")}><RankedBars items={metrics.workload} empty="No candidates allocated yet" /></Metric>
+        <Metric label="Destination Insights" value={formatInt(metrics.destinations.length)} hint={<span className={styles.metricHint}>preferred destinations</span>} title="Country Demand Overview" onClick={() => onNavigate("data-management")}><RankedBars items={metrics.destinations} empty="No destination preferences yet" colors={["#f58b32", "#f5b76e", "#f5ce4f", "#d9d5cb"]} /></Metric>
       </div>
     </section>
 
