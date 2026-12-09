@@ -283,7 +283,9 @@ async def _startup() -> None:
         client = get_redis()
         client.ping()
         client.delete(f"lock:{INLINE_POLL_LOCK}")
-        logger.info("Redis connected successfully (%s)", settings.redis_url)
+        # The URL carries the Redis password; log only where it points.
+        import re
+        logger.info("Redis connected successfully (%s)", re.sub(r"//[^@/]*@", "//***@", settings.redis_url))
     except Exception as err:
         logger.info("Redis status: local direct execution mode active (Redis lock fallback: %s)", err)
 
