@@ -65,7 +65,7 @@ export default function WebsiteListingFields({ value, onChange, industry }: Webs
       <Checkbox
         checked={shown}
         onChange={(next) => set({ show: next })}
-        label="Show on adiragroups.com"
+        label="Show on the website"
         hint="Listed on the Current Jobs page, with the job poster, while this order is open, and taken down when it is closed."
       />
 

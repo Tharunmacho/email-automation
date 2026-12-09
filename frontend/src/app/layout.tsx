@@ -6,8 +6,8 @@ import "./palettes.css";
 import "./mapping.css";
 
 export const metadata: Metadata = {
-  title: "ADIRA-Master CRM",
-  description: "ADIRA-Master CRM for candidate sourcing, recruitment operations, and review.",
+  title: "PlaceDesk",
+  description: "PlaceDesk for candidate sourcing, recruitment operations, and review.",
 };
 
 export default function RootLayout({

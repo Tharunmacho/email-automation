@@ -45,7 +45,7 @@ CANDIDATE_CHAT_PATH = "/api/candidates"
 #: "Python-urllib/3.x" with 403 "error code: 1010" (a banned client signature),
 #: so without this every job order broadcast and staff message was refused
 #: before it reached the bot. Any honest, non-default name passes.
-USER_AGENT = "AdiraCRM/1.0 (+crm backend; whatsapp relay)"
+USER_AGENT = "PlaceDesk/1.0 (+crm backend; whatsapp relay)"
 
 
 class WhatsAppChatError(RuntimeError):

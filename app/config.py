@@ -339,7 +339,7 @@ class Settings(BaseSettings):
     sla_super_admin_name: str = "Yoosuf"
     auto_assign_enabled: bool = True
     #: The employer named at the top of every payslip, and its address.
-    payslip_company_name: str = "Adira Enterprises Private Limited"
+    payslip_company_name: str = "PlaceDesk"
     payslip_company_address: str = (
         "No 758, Mount Chambers, Vasan Ave, Mount Road, Thousand Lights, Chennai-600002"
     )

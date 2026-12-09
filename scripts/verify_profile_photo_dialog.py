@@ -27,7 +27,7 @@ async def main():
         await page.goto(f"{BASE}/preview?screen=overview")
         await page.locator(".topbar-profile-trigger").wait_for()
         await page.locator(".topbar-profile-trigger").click()
-        await page.locator(".topbar-profile-upload input").set_input_files(ROOT / "frontend/public/adira-logo.png")
+        await page.locator(".topbar-profile-upload input").set_input_files(ROOT / "frontend/public/placedesk-logo.png")
         await page.locator(".profile-photo-crop img").wait_for()
         await page.wait_for_timeout(350)
         results = []
@@ -57,7 +57,7 @@ async def main():
             assert await page.evaluate("document.body.style.overflow !== 'hidden'")
             print("PASS: viewport containment, visible header/footer, scroll lock, Tab, Escape and focus restoration", flush=True)
             await page.locator(".topbar-profile-trigger").click()
-            await page.locator(".topbar-profile-upload input").set_input_files(ROOT / "frontend/public/adira-logo.png")
+            await page.locator(".topbar-profile-upload input").set_input_files(ROOT / "frontend/public/placedesk-logo.png")
             await page.locator(".profile-photo-crop img").wait_for()
             zoom = page.locator('.profile-photo-controls input[type=range]')
             await zoom.focus()
@@ -75,7 +75,7 @@ async def main():
             }""")
             assert saved == [256, 256], saved
             await page.locator(".topbar-profile-trigger").click()
-            await page.locator(".topbar-profile-upload input").set_input_files(ROOT / "frontend/public/adira-logo.png")
+            await page.locator(".topbar-profile-upload input").set_input_files(ROOT / "frontend/public/placedesk-logo.png")
             await page.locator(".profile-photo-crop img").wait_for()
             await page.wait_for_timeout(250)
             for width, height, theme in [(1563,527,"light"), (320,568,"light"), (1440,900,"dark")]:

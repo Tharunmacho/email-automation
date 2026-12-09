@@ -34,7 +34,7 @@ import { setToken, type AuthUser, type CandidateRecord } from "@/lib/api";
 
 const USER: AuthUser = {
   id: "preview",
-  email: "recruiter@adira.co",
+  email: "recruiter@placedesk.example",
   name: "Aarthi Menon",
   role: "admin",
 };

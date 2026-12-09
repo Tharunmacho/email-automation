@@ -63,14 +63,14 @@ export default function Sidebar({ activeId, collapsed, mobileOpen, user, alerts,
       <div className={`rail-backdrop ${mobileOpen ? "is-open" : ""}`} onClick={onCloseMobile} aria-hidden="true" />
       <nav ref={railRef} className={`rail ${collapsed ? "is-collapsed" : ""} ${mobileOpen ? "is-open" : ""}`} aria-label="Main navigation" role={mobileOpen ? "dialog" : undefined} aria-modal={mobileOpen || undefined} tabIndex={mobileOpen ? -1 : undefined}>
         <div className="rail-brand">
-          <Link href={navPath(sections[0]?.items[0]?.id || "settings")} className="rail-logo" aria-label="Adira workspace" onClick={(event) => {
+          <Link href={navPath(sections[0]?.items[0]?.id || "settings")} className="rail-logo" aria-label="PlaceDesk workspace" onClick={(event) => {
             if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
             event.preventDefault(); onNavigate(sections[0]?.items[0]?.id || "settings"); onCloseMobile();
           }}><BrandLogo /></Link>
           <button type="button" className="rail-toggle rail-desktop-toggle" onClick={onToggleCollapse} aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"} aria-expanded={!collapsed}>{collapsed ? <Menu size={15} /> : <ChevronsUpDown size={14} />}</button>
           <button type="button" className="rail-toggle rail-mobile-close" aria-label="Close navigation" onClick={onCloseMobile}><X size={17} /></button>
         </div>
-        <button type="button" className="rail-search" aria-label="Search workspace" onClick={() => { onCloseMobile(); window.dispatchEvent(new Event("adira-open-search")); }}>
+        <button type="button" className="rail-search" aria-label="Search workspace" onClick={() => { onCloseMobile(); window.dispatchEvent(new Event("placedesk-open-search")); }}>
           <Search size={14} strokeWidth={1.5} /><span>Search</span><kbd>⌘ K</kbd>
         </button>
         <div className="rail-scroll">
@@ -93,7 +93,7 @@ export default function Sidebar({ activeId, collapsed, mobileOpen, user, alerts,
           ))}
         </div>
         <div className="rail-foot">
-          <div className="rail-workspace-note"><span className="rail-workspace-dot" /><span>Adira Master CRM</span><small>Workspace</small></div>
+          <div className="rail-workspace-note"><span className="rail-workspace-dot" /><span>PlaceDesk</span><small>Workspace</small></div>
           <div className="palette-picker" role="group" aria-label="Colour palette">
             <div className="palette-picker-label"><span>Palette</span><strong>{PALETTES.find((option) => option.id === palette)?.label}</strong></div>
             <div className="palette-swatches">

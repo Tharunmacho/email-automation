@@ -14,7 +14,7 @@ import { fetchBranches } from "@/lib/api";
 export const BRANCHES = ["Royapettah", "Mount Road"] as const;
 
 /** Fired after Data Management adds or removes a branch. */
-export const BRANCHES_CHANGED = "adira:branches-changed";
+export const BRANCHES_CHANGED = "placedesk:branches-changed";
 
 /** Every branch, original and added, kept current across screens. */
 export function useBranches(): string[] {

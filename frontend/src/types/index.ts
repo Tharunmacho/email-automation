@@ -1205,7 +1205,7 @@ export interface JobOrderTerms {
 }
 
 /**
- * The public card for a job order on adiragroups.com — see `app/website_jobs.py`.
+ * The public card for a job order on the public website — see `app/website_jobs.py`.
  *
  * Only what is here, plus the title, destination, salary and experience, goes
  * public. The client and the remarks (which go to agents) never do.

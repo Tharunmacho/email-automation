@@ -88,7 +88,7 @@ export default function LoginScreen({ onSuccess }: LoginScreenProps) {
           </h1>
           <p>
             Great opportunities begin with the right people.
-            Bring them together with Adira.
+            Bring them together with PlaceDesk.
           </p>
         </div>
       </section>
@@ -180,7 +180,7 @@ export default function LoginScreen({ onSuccess }: LoginScreenProps) {
               </button>
             </div>
 
-            {showHelp && <p id="signin-help" className={styles.help} role="status">Contact your Adira administrator to reset your password or request access.</p>}
+            {showHelp && <p id="signin-help" className={styles.help} role="status">Contact your PlaceDesk administrator to reset your password or request access.</p>}
 
             {error && (
               <p className={styles.error} role="alert">
@@ -203,12 +203,12 @@ export default function LoginScreen({ onSuccess }: LoginScreenProps) {
 
           <p className={styles.secure}>
             <ShieldCheck size={16} aria-hidden="true" />
-            Secure access to Adira Master CRM
+            Secure access to PlaceDesk
           </p>
         </div>
         <footer className={styles.footer}>
           <p>Need an account? <span>Contact your administrator</span></p>
-          <small>© 2026 Adira Enterprises</small>
+          <small>© 2026 PlaceDesk</small>
         </footer>
       </section>
     </main>

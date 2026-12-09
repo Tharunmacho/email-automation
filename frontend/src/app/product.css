@@ -1,5 +1,5 @@
 /*
- * ADIRA product UI
+ * PlaceDesk product UI
  *
  * This is the authoritative visual layer loaded after the legacy feature
  * modules. It keeps route-specific layout intact while enforcing one product
@@ -438,9 +438,6 @@ select:focus-visible,
 [data-theme="dark"] .rail-section-toggle > svg:first-child,
 [data-theme="dark"] .rail-signout svg { color: var(--text-muted); }
 
-[data-theme="dark"] .rail .brand-art.is-light { display: none; }
-[data-theme="dark"] .rail .brand-art.is-dark { display: block; }
-
 [data-theme="dark"] .rail-item:hover,
 [data-theme="dark"] .rail-item.is-active,
 [data-theme="dark"] .rail-item.is-active:hover,
@@ -662,7 +659,7 @@ select:focus-visible,
 }
 
 @media (max-width: 480px) {
-  .topbar-logo { --brand-mark-size: 34px; --brand-name-size: 0.64rem; --brand-gap: 0.3rem; }
+  .topbar-logo { --brand-mark-size: 34px; }
 }
 
 @media (max-width: 359px) {
@@ -863,9 +860,6 @@ select:focus-visible,
 
 .signin-logo {
   --brand-mark-size: 51px;
-  --brand-name-size: 0.98rem;
-  --brand-gap: 0.62rem;
-  --brand-tag-gap: 0.31rem;
   width: 250px;
   height: 58px;
 }
@@ -1308,7 +1302,6 @@ select:focus-visible,
 
   .signin-logo {
     --brand-mark-size: 45px;
-    --brand-name-size: 0.86rem;
     width: 220px;
     height: 52px;
   }
@@ -1412,7 +1405,6 @@ select:focus-visible,
 
   .signin-logo {
     --brand-mark-size: 40px;
-    --brand-name-size: 0.8rem;
     width: 210px;
     height: 44px;
   }
@@ -1534,7 +1526,6 @@ select:focus-visible,
 
   .signin-logo {
     --brand-mark-size: 34px;
-    --brand-name-size: 0.68rem;
     width: 180px;
     height: 36px;
   }

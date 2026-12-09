@@ -59,7 +59,7 @@ export default function TopBar({
   onOpenProfile,
   onSignOut,
 }: TopBarProps) {
-  const photoKey = `adira-profile-photo:${user.id}`;
+  const photoKey = `placedesk-profile-photo:${user.id}`;
   const [profileOpen, setProfileOpen] = useState(false);
   const [profilePhoto, setProfilePhoto] = useState<string | null>(null);
   const [photoError, setPhotoError] = useState("");
@@ -93,7 +93,7 @@ export default function TopBar({
         canvas.getContext("2d")?.drawImage(image, 0, 0, 256, 256);
         const thumbnail = canvas.toDataURL("image/jpeg", 0.8);
         void saveProfilePhotoAPI(thumbnail).then(() => {
-          if (active) window.dispatchEvent(new CustomEvent("adira-profile-photo-updated", { detail: { id: user.id, photo: thumbnail } }));
+          if (active) window.dispatchEvent(new CustomEvent("placedesk-profile-photo-updated", { detail: { id: user.id, photo: thumbnail } }));
         }).catch(() => {
           if (active) setPhotoError("Your old photo could not sync. Please save it again.");
         });
@@ -202,7 +202,7 @@ export default function TopBar({
         await saveProfilePhotoAPI(sharedPhoto);
         try { window.localStorage.setItem(photoKey, value); } catch { /* The shared photo is already saved. */ }
         setProfilePhoto(value);
-        window.dispatchEvent(new CustomEvent("adira-profile-photo-updated", { detail: { id: user.id, photo: sharedPhoto } }));
+        window.dispatchEvent(new CustomEvent("placedesk-profile-photo-updated", { detail: { id: user.id, photo: sharedPhoto } }));
         setEditorSource(null);
         setPhotoError("");
       } catch (error) {

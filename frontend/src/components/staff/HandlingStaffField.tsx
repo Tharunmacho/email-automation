@@ -106,7 +106,7 @@ export default function HandlingStaffField({ value, onChange, required = false, 
         <small className={`sh-field-hint${value ? "" : " is-warn"}`}>
           {value
             ? "Job orders sent to this agent on WhatsApp give this person’s name and number to contact."
-            : "No staff member yet: job orders sent to this agent will say to contact Adira Enterprises on this WhatsApp number."}
+            : "No staff member yet: job orders sent to this agent will give the office WhatsApp number to contact."}
         </small>
       )}
     </div>

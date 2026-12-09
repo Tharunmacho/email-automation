@@ -87,7 +87,7 @@
 
 .access { position: relative; display: grid; grid-template-rows: auto minmax(0, 1fr) auto; justify-items: center; gap: clamp(10px, 2dvh, 26px); min-width: 0; min-height: 0; padding: clamp(14px, 3dvh, 30px) 38px clamp(12px, 2dvh, 20px); }
 .brandHeader { position: relative; display: flex; align-items: center; justify-content: center; width: 100%; min-height: 46px; }
-.logo { --brand-mark-size: 32px; --brand-name-size: .8rem; --brand-tag-size: .28rem; --brand-gap: .45rem; }
+.logo { --brand-mark-size: 36px; }
 .themeToggle { position: absolute; right: 0; display: grid; place-items: center; width: 36px; height: 36px; border: 0; border-radius: 50%; background: transparent; color: var(--login-muted); cursor: pointer; }
 .themeToggle:hover { background: var(--login-field); color: var(--login-ink); }
 .card { align-self: center; width: 100%; max-width: 370px; min-height: 0; }
@@ -148,7 +148,7 @@
   .page:has(.help) .storyCopy, .page:has(.error) .storyCopy { display: none; }
   .access { padding: 14px 20px 10px; gap: 12px; }
   .brandHeader { min-height: 36px; }
-  .logo { --brand-mark-size: 28px; --brand-name-size: .72rem; }
+  .logo { --brand-mark-size: 30px; }
   .card { max-width: 370px; }
   .heading { margin-bottom: 22px; }
   .heading h2 { font-size: 34px; }

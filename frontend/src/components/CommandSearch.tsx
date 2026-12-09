@@ -246,7 +246,7 @@ function CommandDialog({
 export default function CommandSearch(props: CommandSearchProps) {
   const [open, setOpen] = useState(false);
   const [recent, setRecent] = useState<string[]>([]);
-  const historyKey = `adira-command-search:${encodeURIComponent(props.user.id)}`;
+  const historyKey = `placedesk-command-search:${encodeURIComponent(props.user.id)}`;
   const openSearch = () => {
     setRecent(readRecentSearches(historyKey));
     setOpen(true);
@@ -269,10 +269,10 @@ export default function CommandSearch(props: CommandSearchProps) {
       setOpen(true);
     };
     document.addEventListener("keydown", onShortcut);
-    window.addEventListener("adira-open-search", onOpenSearch);
+    window.addEventListener("placedesk-open-search", onOpenSearch);
     return () => {
       document.removeEventListener("keydown", onShortcut);
-      window.removeEventListener("adira-open-search", onOpenSearch);
+      window.removeEventListener("placedesk-open-search", onOpenSearch);
     };
   }, [historyKey, open]);
 

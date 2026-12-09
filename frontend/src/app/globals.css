@@ -42,12 +42,11 @@
      sweep read as a gradient first and a logo second. */
   --brand-gradient: #0000ff;
 
-  /* Adira's identity is intentionally separate from the product accent: the
-     two-colour mark is brand, while electric blue remains interaction. */
-  --brand-mark-left: #000000;
-  --brand-mark-right: #0000ff;
-  --brand-word: #000000;
-  --brand-tagline: #0000ff;
+  /* PlaceDesk's identity is intentionally separate from the product accent:
+     the two blues are the logo's own, while electric blue remains interaction. */
+  --brand-blue: #0077fc;
+  --brand-blue-soft: #6db3ff;
+  --brand-word: #141414;
 
   /* One-blue review hierarchy: completion is solid, opened work is mid-tone,
      and untouched work is the quietest tint of the same product accent. */
@@ -189,11 +188,8 @@
      re-picked per rule. */
   --primary-glow: rgba(var(--primary-rgb), 0.16);
 
-  /* The supplied dark lockup is a clean knockout, not a dimmed colour logo. */
-  --brand-mark-left: #ffffff;
-  --brand-mark-right: #0000ff;
+  /* On dark the wordmark knocks out to white; the mark keeps its blues. */
   --brand-word: #ffffff;
-  --brand-tagline: #0000ff;
 
   --review-evaluated: rgb(var(--primary-rgb));
   --review-opened: rgba(var(--primary-rgb), 0.68);
@@ -317,119 +313,65 @@
 
 
 
-/* The six supplied logo files keep their original pixels and transparent
-   canvases. These frames only crop that empty canvas and align the three pieces
-   into one lockup; no replacement shapes, fonts or recolouring are applied. */
+/* The wordmark's own face: Inter ExtraBold, cut down to the nine glyphs of
+   "PlaceDesk" (1.6 KB, OFL — the licence sits beside the file). Self-hosted
+   so the logo never waits on, or falls back from, a font service. */
+@font-face {
+  font-family: "PlaceDesk Wordmark";
+  src: url("/fonts/placedesk-wordmark.woff2") format("woff2");
+  font-weight: 800;
+  font-style: normal;
+  font-display: block;
+}
+
+/* The PlaceDesk lockup: the mark, then the wordmark on the same line.
+   `--brand-mark-size` stays the one size knob every logo slot already sets;
+   the mark is drawn 0.86 of it tall, the height the previous mark had, so
+   each slot keeps its vertical footprint. Everything else follows the mark's
+   height in the proportions of the supplied logo. */
 .brand-lockup {
+  --brand-h: calc(var(--brand-mark-size, 44px) * 0.86);
   display: inline-flex;
   align-items: center;
   justify-content: inherit;
   width: 100%;
   height: 100%;
   min-width: 0;
-  gap: var(--brand-gap, 0.52rem);
+  gap: calc(var(--brand-h) * 0.4);
   line-height: 1;
 }
 
-.brand-piece {
-  position: relative;
+.brand-mark {
   display: block;
   flex: none;
-  overflow: hidden;
+  width: calc(var(--brand-h) * 0.6957);
+  height: var(--brand-h);
 }
 
-.brand-mark {
-  width: var(--brand-mark-size, 44px);
-  height: calc(var(--brand-mark-size, 44px) * 0.86322);
-  flex: 0 0 var(--brand-mark-size, 44px);
-}
-
-.brand-art {
-  position: absolute;
+.brand-mark svg {
   display: block;
-  max-width: none;
-  height: auto;
-  user-select: none;
-  pointer-events: none;
-}
-
-.brand-art.is-dark {
-  display: none;
+  width: 100%;
+  height: 100%;
 }
 
 .brand-copy {
   display: flex;
   flex: none;
-  width: calc(var(--brand-name-size, 0.88rem) * 7.40976);
   min-width: 0;
-  flex-direction: column;
-  justify-content: center;
   align-items: center;
 }
 
+/* Inter centres its capitals on the em box at `line-height: 1`, so flex
+   centring puts the wordmark's cap height on the mark's middle. */
 .brand-name {
-  width: 100%;
-  height: var(--brand-name-size, 0.88rem);
-}
-
-.brand-tagline {
-  width: 90%;
-  aspect-ratio: 1368 / 94;
-  margin-top: var(--brand-tag-gap, 0.28rem);
-}
-
-/* Transparent-canvas crop coordinates for the supplied light artwork. */
-.brand-mark .brand-art.is-light {
-  width: 291.79331%;
-  left: -95.89666%;
-  top: -38.38028%;
-}
-
-.brand-name .brand-art.is-light {
-  width: 126.39895%;
-  left: -13.29822%;
-  top: -219.5122%;
-}
-
-.brand-tagline .brand-art.is-light {
-  width: 140.35088%;
-  left: -20.61404%;
-  top: -529.78723%;
-}
-
-[data-theme="dark"] .brand-art.is-light {
-  display: none;
-}
-
-[data-theme="dark"] .brand-art.is-dark {
-  display: block;
-}
-
-[data-theme="dark"] .brand-mark {
-  height: calc(var(--brand-mark-size, 44px) * 0.86806);
-}
-
-[data-theme="dark"] .brand-tagline {
-  aspect-ratio: 852 / 58;
-}
-
-/* Transparent-canvas crop coordinates for the supplied white artwork. */
-[data-theme="dark"] .brand-mark .brand-art.is-dark {
-  width: 266.66667%;
-  left: -84.44444%;
-  top: -36.16%;
-}
-
-[data-theme="dark"] .brand-name .brand-art.is-dark {
-  width: 166.08997%;
-  left: -32.95848%;
-  top: -294.87179%;
-}
-
-[data-theme="dark"] .brand-tagline .brand-art.is-dark {
-  width: 225.35211%;
-  left: -64.43662%;
-  top: -779.31034%;
+  font-family: "PlaceDesk Wordmark", Inter, var(--font-satoshi), sans-serif;
+  font-size: calc(var(--brand-h) * 0.808);
+  font-weight: 800;
+  line-height: 1;
+  letter-spacing: -0.06em;
+  color: var(--brand-word);
+  white-space: nowrap;
+  user-select: none;
 }
 
 /* The brand block. Pinned to `--app-header-h` and closed with the same
@@ -452,9 +394,6 @@
 
 .rail-logo {
   --brand-mark-size: 50px;
-  --brand-name-size: 0.96rem;
-  --brand-tag-size: 0.4rem;
-  --brand-gap: 0.52rem;
   width: 100%;
   height: 54px;
   display: flex;
@@ -1001,13 +940,10 @@
   min-width: 0;
 }
 
-/* The Adira mark carries its own colour, so the tile behind it is only a box:
-   a brand gradient under a red-and-blue logo reads as two marks stacked. */
+/* The PlaceDesk mark carries its own colour, so the tile behind it is only a
+   box: a brand gradient under a two-blue logo reads as two marks stacked. */
 .topbar-logo {
   --brand-mark-size: 45px;
-  --brand-name-size: 0.86rem;
-  --brand-tag-size: 0.35rem;
-  --brand-gap: 0.45rem;
   width: 184px;
   height: 48px;
   display: flex;
@@ -1498,7 +1434,6 @@
 
   .rail.is-collapsed .rail-logo {
     --brand-mark-size: 50px;
-    --brand-name-size: 0.96rem;
     width: 100%;
     height: 54px;
     margin: 0;
@@ -4722,7 +4657,7 @@ body {
   font-weight: 650;
 }
 
-/* ---- Job order: website listing (the public card on adiragroups.com) ---- */
+/* ---- Job order: website listing (the public card on the website) ---- */
 .jo-web {
   display: flex;
   flex-direction: column;
@@ -7122,10 +7057,6 @@ body {
 
 .login-logo {
   --brand-mark-size: 68px;
-  --brand-name-size: 1.16rem;
-  --brand-tag-size: 0.51rem;
-  --brand-gap: 0.68rem;
-  --brand-tag-gap: 0.34rem;
   width: 292px;
   height: 72px;
   display: flex;
@@ -19995,10 +19926,6 @@ a.um-phone:hover {
 
 .auth-story-logo {
   --brand-mark-size: 47px;
-  --brand-name-size: 0.92rem;
-  --brand-tag-size: 0.45rem;
-  --brand-gap: 0.62rem;
-  --brand-tag-gap: 0.29rem;
   position: relative;
   width: 232px;
   height: 55px;
@@ -20011,22 +19938,10 @@ a.um-phone:hover {
   box-shadow: 0 12px 30px rgba(2, 14, 54, 0.18);
 }
 
-/* The brand panel always uses the supplied colour artwork on its white plate,
-   including when the rest of the interface is dark. */
-.auth-story-logo .brand-art.is-light {
-  display: block !important;
-}
-
-.auth-story-logo .brand-art.is-dark {
-  display: none !important;
-}
-
-.auth-story-logo .brand-mark {
-  height: calc(var(--brand-mark-size, 44px) * 0.86322) !important;
-}
-
-.auth-story-logo .brand-tagline {
-  aspect-ratio: 1368 / 94 !important;
+/* The brand panel's plate is always white, so its wordmark stays dark even
+   when the rest of the interface is. */
+.auth-story-logo .brand-name {
+  color: #141414 !important;
 }
 
 .auth-story-content {
@@ -20147,9 +20062,6 @@ a.um-phone:hover {
 
 .auth-mobile-logo {
   --brand-mark-size: 54px;
-  --brand-name-size: 1.03rem;
-  --brand-gap: 0.62rem;
-  --brand-tag-gap: 0.3rem;
   display: none;
   width: 258px;
   height: 62px;
@@ -20567,7 +20479,6 @@ a.um-phone:hover {
 
   .auth-story-logo {
     --brand-mark-size: 46px;
-    --brand-name-size: 0.9rem;
     width: 228px;
     height: 54px;
   }
@@ -20723,7 +20634,6 @@ a.um-phone:hover {
 
   .auth-mobile-logo {
     --brand-mark-size: 48px;
-    --brand-name-size: 0.92rem;
     width: 235px;
     height: 56px;
     margin-bottom: 2rem;

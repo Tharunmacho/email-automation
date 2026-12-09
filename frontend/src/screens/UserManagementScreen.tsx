@@ -297,8 +297,8 @@ export default function UserManagementScreen({
         account.id === detail.id ? { ...account, profile_photo: detail.photo } : account
       )));
     };
-    window.addEventListener("adira-profile-photo-updated", onPhotoUpdated);
-    return () => window.removeEventListener("adira-profile-photo-updated", onPhotoUpdated);
+    window.addEventListener("placedesk-profile-photo-updated", onPhotoUpdated);
+    return () => window.removeEventListener("placedesk-profile-photo-updated", onPhotoUpdated);
   }, []);
 
   const branchCounts = useMemo(() => {

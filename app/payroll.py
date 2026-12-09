@@ -423,7 +423,7 @@ def _day_label(value) -> str:
     return value.strftime("%d %b %Y") if value else "-"
 
 
-LOGO_PATH = Path(__file__).resolve().parent / "assets" / "adira-logo.png"
+LOGO_PATH = Path(__file__).resolve().parent / "assets" / "placedesk-logo.png"
 
 
 def _payslip_html(row: dict, employee, year: int, month: int, reimbursements: list[dict]) -> str:
@@ -507,7 +507,7 @@ def _payslip_html(row: dict, employee, year: int, month: int, reimbursements: li
             "</table>"
         )
 
-    logo = f"<img src='adira-logo.png' width='150'>" if LOGO_PATH.exists() else ""
+    logo = f"<img src='{LOGO_PATH.name}' width='150'>" if LOGO_PATH.exists() else ""
     return f"""
 <style>
   body {{ font-family: sans-serif; font-size: 9pt; color: #111827; }}
