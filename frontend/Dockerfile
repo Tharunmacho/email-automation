@@ -19,8 +19,10 @@ COPY --from=dependencies /app/node_modules ./node_modules
 COPY . .
 
 # NEXT_PUBLIC variables are compiled into the browser bundle. This default is
-# the deployed FastAPI service; override it when building for another environment.
-ARG NEXT_PUBLIC_API_BASE=https://email-automation-emailbackend-tfykto-dc98c8-147-79-71-40.sslip.io
+# PlaceDesk's own API; override it when building for another environment. It
+# must never name the Adira backend: this branch inherited that default once,
+# and the PlaceDesk site signed people into Adira's live CRM.
+ARG NEXT_PUBLIC_API_BASE=https://api.recursai.in
 ENV NEXT_PUBLIC_API_BASE=${NEXT_PUBLIC_API_BASE}
 
 # An empty value intentionally selects same-origin requests. Any non-empty
