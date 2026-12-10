@@ -579,10 +579,9 @@ def test_converting_an_enquiry_that_does_not_exist(client):
     assert client.job_orders.docs == []
 
 
-def test_a_manual_enquiry_is_not_marked_as_the_bots(client):
-    """A phone call logged by hand is already a summary; something the bot took
-    is verbatim. A recruiter reads the two differently, so the record says
-    which."""
+def test_a_manual_enquiry_is_filed_as_whatsapp(client):
+    """PlaceDesk files an enquiry logged by hand under WhatsApp, the same as one
+    the bot took."""
     response = client.post(
         "/b2b-enquiries/manual",
         json={
@@ -593,7 +592,7 @@ def test_a_manual_enquiry_is_not_marked_as_the_bots(client):
     )
 
     assert response.status_code == 201
-    assert client.enquiries.docs[0]["source"] == "manual"
+    assert client.enquiries.docs[0]["source"] == "whatsapp"
 
 
 def test_deleting_an_enquiry(client):

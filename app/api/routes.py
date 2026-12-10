@@ -2550,7 +2550,8 @@ def create_manual_b2b_enquiry(payload: EnquiryIn, user: dict = Depends(require_p
     """
     from app.db.b2b_enquiries import record_enquiry
 
-    doc, _created = record_enquiry(payload.model_dump(exclude_none=True), source="manual")
+    # PlaceDesk files an enquiry logged by hand as a WhatsApp enquiry.
+    doc, _created = record_enquiry(payload.model_dump(exclude_none=True), source="whatsapp")
     log.info("B2B enquiry %s logged by %s", doc.get("id"), user.get("email"))
     return {"status": "ok", "enquiry": _enquiry_json(doc)}
 

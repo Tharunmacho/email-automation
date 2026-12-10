@@ -489,6 +489,9 @@ export default function CandidateProfileScreen({
 
   const profile = candidate.profile ?? {};
   const fromWhatsApp = candidate.source === "whatsapp" || Boolean(candidate.idempotency_key?.startsWith("whatsapp/"));
+  // PlaceDesk files candidates added by hand as WhatsApp too, but only one that
+  // registered through the bot has a bot conversation to open, or a bot to name.
+  const hasBotConversation = Boolean(candidate.idempotency_key?.startsWith("whatsapp/"));
   const view = useMemo(() => toEditableState(candidate.profile ?? {}, candidate), [candidate]);
 
   useEffect(() => {
@@ -518,7 +521,7 @@ export default function CandidateProfileScreen({
   }, [candidate.id, readContext]);
 
   useEffect(() => {
-    if (!fromWhatsApp || activityModal !== "whatsapp") return;
+    if (!hasBotConversation || activityModal !== "whatsapp") return;
     let cancelled = false;
     const candidateId = candidate.id;
     getCandidateWhatsAppChat(candidateId, readContext)
@@ -537,7 +540,7 @@ export default function CandidateProfileScreen({
     return () => {
       cancelled = true;
     };
-  }, [activityModal, candidate.id, fromWhatsApp, readContext]);
+  }, [activityModal, candidate.id, hasBotConversation, readContext]);
 
   /** Only this candidate's answer counts; an older one is still in flight. */
   const identityFor = identityState?.candidateId === candidate.id ? identityState : null;
@@ -581,7 +584,7 @@ export default function CandidateProfileScreen({
 
   const industry = industryOf(profile);
   const highestQualification = highestQualificationOf(profile);
-  const receivedByBot = fromWhatsApp
+  const receivedByBot = hasBotConversation
     ? candidate.source_bot_number || (candidate.source_bot_id ? `Bot ID ${candidate.source_bot_id}` : "WhatsApp bot")
     : "";
   // Name, designation and the contact lines are in the header above; this card
@@ -767,7 +770,7 @@ export default function CandidateProfileScreen({
         )}
 
         <div className="cscreen-topbar-actions">
-          {fromWhatsApp && (
+          {hasBotConversation && (
             <button
               type="button"
               className="cscreen-btn"

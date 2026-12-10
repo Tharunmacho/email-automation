@@ -140,7 +140,7 @@ def test_manual_intake_creates_candidate_with_preferences_and_no_resume_or_ocr_k
         )
 
     candidate = result.candidate
-    assert candidate.source == "manual"
+    assert candidate.source == "whatsapp"
     assert candidate.resume is None
     assert candidate.resume_hash is None
     assert candidate.cv_required is False
@@ -165,7 +165,7 @@ def test_manual_intake_allows_an_empty_placeholder_candidate():
         )
 
     candidate = result.candidate
-    assert candidate.source == "manual"
+    assert candidate.source == "whatsapp"
     assert candidate.profile.full_name is None
     assert candidate.profile.email is None
     assert candidate.profile.phone is None

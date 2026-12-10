@@ -532,7 +532,10 @@ def intake_uploaded_candidate(
     now = utcnow()
     record = CandidateRecord(
         id=candidate_id,
-        source="agent" if submitted_by_agent else ("upload" if resume else "manual"),
+        # PlaceDesk files every candidate a person adds as a WhatsApp candidate,
+        # with or without a résumé. An agent's submission keeps "agent", so the
+        # Agents count and the agent's name on the record still say who sent it.
+        source="agent" if submitted_by_agent else "whatsapp",
         submitted_by_agent=submitted_by_agent,
         profile=profile,
         resume=stored_resume,
