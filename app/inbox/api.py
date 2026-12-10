@@ -189,6 +189,33 @@ def _graph_failed(err: graph.GraphError, doing: str) -> HTTPException:
     return HTTPException(status_code=502, detail=f"Meta refused to {doing}: {err.message}")
 
 
+#: A number Meta knows about is not necessarily one its API can use. A phone on
+#: the WhatsApp Business app shows up in the business's Meta account with an id
+#: of its own long before anybody links the app to the API, and until that is
+#: done Meta delivers none of its chats and refuses to hand over its history.
+NOT_LINKED_PHONE = (
+    "This number is on the WhatsApp Business app, but the app has not been linked to WhatsApp's API yet, "
+    "so none of its chats can reach the CRM. Link it with Connect with WhatsApp: enter this number there, "
+    "then on the phone tap Connect in the message from Facebook and confirm."
+)
+NOT_LINKED_LINE = (
+    "This number is not registered on WhatsApp's Cloud API yet, so it cannot send or receive there. "
+    "Register it in WhatsApp Manager, then connect it again."
+)
+
+
+def _platform(info: dict) -> str:
+    return str(info.get("platform_type") or "")
+
+
+def _not_linked(info: dict) -> Optional[str]:
+    """Why Meta's API cannot use this number, or None when it can or Meta does not say."""
+    platform = _platform(info)
+    if not platform or platform == store.PLATFORM_CLOUD:
+        return None
+    return NOT_LINKED_PHONE if info.get("is_on_biz_app") else NOT_LINKED_LINE
+
+
 # --------------------------------------------------------------------------- #
 #  Configuration and numbers
 # --------------------------------------------------------------------------- #
@@ -337,6 +364,7 @@ def _connect(
     token: str,
     access: NumberAccess,
     by: dict,
+    signup: bool = False,
 ) -> dict:
     override_url = settings.whatsapp_webhook_override_url.strip()
     if override_url and not settings.whatsapp_webhook_verify_token:
@@ -349,6 +377,13 @@ def _connect(
         info = graph.phone_info(phone_number_id, token)
     except graph.GraphError as err:
         raise _graph_failed(err, "read that number") from err
+    # Ids and a token typed in by hand cannot link a phone to the API: only the
+    # sign-up on the phone does that. Saving such a number would show it as
+    # connected while nothing ever arrived, so it is turned away before
+    # anything is subscribed. After a sign-up the answer is taken again below,
+    # because finishing the sign-up is what puts the phone on the API.
+    if not signup and (reason := _not_linked(info)):
+        raise HTTPException(status_code=409, detail=reason)
     subscribed_here = _subscribe(waba_id, token, shared_app=bool(override_url))
     if override_url:
         try:
@@ -363,6 +398,12 @@ def _connect(
                     log.warning("Could not undo the subscription to WABA %s: %s", waba_id, undo.message)
             raise _graph_failed(err, "route this number's messages to the CRM") from err
 
+    if signup and _not_linked(info):
+        try:
+            info = {**info, **graph.phone_info(phone_number_id, token)}
+        except graph.GraphError as err:
+            log.warning("Could not re-read number %s after its sign-up: %s", phone_number_id, err.message)
+
     kind = store.KIND_BUSINESS_APP if info.get("is_on_biz_app") else store.KIND_CLOUD_API
     existing = store.numbers().find_one({"_id": phone_number_id})
     current = store.now()
@@ -373,6 +414,7 @@ def _connect(
         "verified_name": info.get("verified_name") or "",
         "label": access.label.strip() or (existing or {}).get("label") or info.get("verified_name") or "",
         "kind": kind,
+        "platform_type": _platform(info),
         "owner_user_id": owner_user_id,
         "owner_name": owner_name,
         "staff_ids": staff_ids,
@@ -438,7 +480,9 @@ def connect_number_by_signup(payload: SignupNumber, user: dict = Depends(require
                 },
             )
         phone_number_id = str(rows[0]["id"])
-    return _connect(waba_id=payload.waba_id, phone_number_id=phone_number_id, token=token, access=payload, by=user)
+    return _connect(
+        waba_id=payload.waba_id, phone_number_id=phone_number_id, token=token, access=payload, by=user, signup=True,
+    )
 
 
 @router.patch("/numbers/{number_id}")
@@ -509,6 +553,29 @@ def _stop_webhooks(number: dict) -> None:
             log.info("Could not clear the webhook override on %s: %s", number["_id"], err.message)
 
 
+def _fresh_info(number: dict, token: str) -> dict:
+    """What Meta says of a saved number right now, with what that changes recorded."""
+    try:
+        info = graph.phone_info(number["_id"], token)
+    except graph.GraphError as err:
+        events.note_access_error(number, err, lookup=True)
+        raise _graph_failed(err, "read that number") from err
+    events.note_platform(number, info)
+    return info
+
+
+@router.post("/numbers/{number_id}/check")
+def check_number(number_id: str, user: dict = Depends(require_admin)) -> dict:
+    """Ask Meta again whether its API can use a number that it could not use before."""
+    number = _number_or_404(number_id, user)
+    token = store.token_for(number)
+    if not token:
+        raise HTTPException(status_code=409, detail="Reconnect this number first")
+    if reason := _not_linked(_fresh_info(number, token)):
+        raise HTTPException(status_code=409, detail=reason)
+    return store.public_number(store.numbers().find_one({"_id": number["_id"]}), manage=True)
+
+
 @router.post("/numbers/{number_id}/sync")
 def sync_number(number_id: str, user: dict = Depends(require_admin)) -> dict:
     number = _number_or_404(number_id, user)
@@ -517,6 +584,10 @@ def sync_number(number_id: str, user: dict = Depends(require_admin)) -> dict:
         raise HTTPException(status_code=409, detail="Reconnect this number first")
     if number.get("kind") != store.KIND_BUSINESS_APP:
         raise HTTPException(status_code=409, detail="Only a number on the WhatsApp Business app has chats to bring in")
+    # Asked afresh each time: this is also how a number that was not linked a
+    # moment ago is found to be linked now.
+    if reason := _not_linked(_fresh_info(number, token)):
+        raise HTTPException(status_code=409, detail=reason)
     history = _request_phone_data(number["_id"], token)
     if history.get("status") == "failed":
         raise HTTPException(status_code=502, detail=f"Meta refused: {history.get('error')}")

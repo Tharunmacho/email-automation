@@ -20,10 +20,12 @@ import Select, { type SelectOption } from "@/components/ui/Select";
 import { useModalFocus } from "@/components/ui/useModalFocus";
 import { ApiError, listUsersAPI } from "@/lib/api";
 import {
+  checkInboxNumber,
   connectInboxNumber,
   disconnectReasonText,
   finishInboxSignup,
   formatWhatsAppNumber,
+  isNotLinked,
   removeInboxNumber,
   syncInboxNumber,
   updateInboxNumber,
@@ -134,6 +136,7 @@ function historyWords(number: InboxNumber): string {
 }
 
 function statusWords(number: InboxNumber): string {
+  if (isNotLinked(number)) return "Not linked to WhatsApp yet";
   if (number.status === "connected") return "Connected";
   if (number.status === "removed") return "Removed";
   const reason = disconnectReasonText(number.disconnect_reason);
@@ -340,8 +343,21 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
       })
       .catch((reason: unknown) => {
         onToast(reason instanceof ApiError || reason instanceof Error ? reason.message : "That did not work.", "error");
+        // A refusal can still have taught the server something about the
+        // number (that WhatsApp has not linked it, say), so the list is read again.
+        onChanged();
       })
       .finally(() => setWorking(null));
+  };
+
+  /** Ask WhatsApp again whether a number that was not linked has been linked since. */
+  const recheck = (number: InboxNumber) => {
+    const name = number.label || formatWhatsAppNumber(number.phone);
+    if (number.kind === "business_app") {
+      run(number.id, () => syncInboxNumber(number.id), `${name} is linked now. Asked the phone for its earlier chats.`);
+    } else {
+      run(number.id, () => checkInboxNumber(number.id), `Asked WhatsApp about ${name} again.`);
+    }
   };
 
   const saveEdit = () => {
@@ -470,7 +486,7 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
                             {formatWhatsAppNumber(number.phone)} · {number.kind === "business_app" ? "WhatsApp Business app" : "API line"}
                           </span>
                         </span>
-                        <span className={`${styles.state} ${number.status === "connected" ? styles.stateOn : styles.stateOff}`}>
+                        <span className={`${styles.state} ${number.status === "connected" && !isNotLinked(number) ? styles.stateOn : styles.stateOff}`}>
                           {statusWords(number)}
                         </span>
                       </div>
@@ -520,8 +536,28 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
                             {number.owner_name ? `${number.owner_name}'s phone` : "Shared line"}
                             {" · "}
                             {sharedWith.length ? `also open to ${sharedWith.join(", ")}` : "open to nobody else"}
-                            {historyWords(number) ? ` · ${historyWords(number)}` : ""}
+                            {!isNotLinked(number) && historyWords(number) ? ` · ${historyWords(number)}` : ""}
                           </p>
+                          {isNotLinked(number) && (
+                            <p className={styles.dialogWarn} role="status">
+                              <TriangleAlert size={15} aria-hidden="true" />
+                              <span>
+                                {number.kind === "business_app" ? (
+                                  <>
+                                    WhatsApp has this number on the Business app only, so none of its chats reach the CRM.
+                                    Use <strong>Connect with WhatsApp</strong> below and enter this number; the phone then
+                                    gets a message from Facebook: tap <strong>Connect</strong> in it and confirm. Ids and a
+                                    token typed in by hand cannot do this step.
+                                  </>
+                                ) : (
+                                  <>
+                                    This number is not registered on WhatsApp&apos;s Cloud API yet, so it cannot send or
+                                    receive there. Register it in WhatsApp Manager, then press Check again.
+                                  </>
+                                )}
+                              </span>
+                            </p>
+                          )}
                           <div className={styles.numberActions}>
                             {number.status !== "removed" && (
                               <button
@@ -540,7 +576,17 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
                                 <Pencil size={13} aria-hidden="true" /> Edit
                               </button>
                             )}
-                            {number.status === "connected" && number.kind === "business_app" && ["none", "failed"].includes(number.history.status) && (
+                            {isNotLinked(number) && (
+                              <button
+                                type="button"
+                                className="ds-ghost-btn is-sm"
+                                disabled={busy}
+                                onClick={() => recheck(number)}
+                              >
+                                <RefreshCw size={13} aria-hidden="true" /> Check again
+                              </button>
+                            )}
+                            {number.status === "connected" && !isNotLinked(number) && number.kind === "business_app" && ["none", "failed"].includes(number.history.status) && (
                               <button
                                 type="button"
                                 className="ds-ghost-btn is-sm"

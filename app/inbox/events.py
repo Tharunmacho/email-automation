@@ -178,6 +178,7 @@ def sweep(limit: int = 200) -> dict:
 # --------------------------------------------------------------------------- #
 #: How often a connected number is asked about.
 NUMBER_CHECK_EVERY = timedelta(hours=6)
+NUMBER_FIRST_CHECK = timedelta(minutes=10)
 #: Meta's codes for "this token does not work any more".
 _TOKEN_GONE = frozenset({190})
 #: The same, plus what a lookup of the number itself answers once access to it
@@ -204,6 +205,17 @@ def note_access_error(number: dict, err: graph.GraphError, *, lookup: bool = Fal
     return True
 
 
+def note_platform(number: dict, info: dict) -> None:
+    """Record whether Meta's API can use this number, and say so if that changed."""
+    platform = str(info.get("platform_type") or "")
+    if number.get("platform_type") == platform:
+        return
+    store.numbers().update_one({"_id": number["_id"]}, {"$set": {"platform_type": platform}})
+    fresh = store.numbers().find_one({"_id": number["_id"]}) or number
+    if store.api_linked(fresh) != store.api_linked(number):
+        _emit(fresh, {"type": "inbox_number", "number": store.public_number(fresh)})
+
+
 def check_numbers(limit: int = 5) -> int:
     """Ask Meta about the connected numbers nobody has asked about lately.
 
@@ -216,7 +228,14 @@ def check_numbers(limit: int = 5) -> int:
     current = store.now()
     due = list(store.numbers().find({
         "status": store.STATUS_CONNECTED,
-        "$or": [{"checked_at": {"$exists": False}}, {"checked_at": {"$lt": current - NUMBER_CHECK_EVERY}}],
+        "$or": [
+            {"checked_at": {"$exists": False}},
+            {"checked_at": {"$lt": current - NUMBER_CHECK_EVERY}},
+            # A number saved before the inbox recorded whether Meta's API can
+            # use it is asked soon rather than in six hours; the short wait is
+            # so that a Meta outage is not answered with a call every sweep.
+            {"platform_type": {"$exists": False}, "checked_at": {"$lt": current - NUMBER_FIRST_CHECK}},
+        ],
     }).limit(limit))
     for number in due:
         store.numbers().update_one({"_id": number["_id"]}, {"$set": {"checked_at": current}})
@@ -224,9 +243,11 @@ def check_numbers(limit: int = 5) -> int:
         if not token:
             continue
         try:
-            graph.phone_info(number["_id"], token)
+            info = graph.phone_info(number["_id"], token)
         except graph.GraphError as err:
             note_access_error(number, err, lookup=True)
+            continue
+        note_platform(number, info)
     return len(due)
 
 

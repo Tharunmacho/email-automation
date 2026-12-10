@@ -35,6 +35,7 @@ import { formatDateFull, formatDayShort, initialsOf } from "@/lib/format";
 import {
   disconnectReasonText,
   formatWhatsAppNumber,
+  isNotLinked,
   getInboxChat,
   getInboxConfig,
   linkInboxCandidate,
@@ -415,7 +416,7 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
         hint: [
           formatWhatsAppNumber(number.phone),
           number.unread ? `${number.unread} unread` : "",
-          number.status === "disconnected" ? "disconnected" : "",
+          number.status === "disconnected" ? "disconnected" : isNotLinked(number) ? "not linked yet" : "",
         ]
           .filter(Boolean)
           .join(" · "),
@@ -425,6 +426,8 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
   );
 
   const disconnected = live.filter((number) => number.status === "disconnected");
+  /** Saved here, but WhatsApp has not linked them to its API: nothing arrives. */
+  const notLinked = live.filter(isNotLinked);
 
   // ---- nothing connected ------------------------------------------------- //
   if (numbersLoaded && live.length === 0) {
@@ -514,6 +517,16 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
             <span>
               {disconnected.map((number) => number.label || formatWhatsAppNumber(number.phone)).join(", ")}{" "}
               {disconnected.length === 1 ? "is" : "are"} disconnected. New messages on {disconnected.length === 1 ? "it" : "them"} are not arriving.
+            </span>
+          </p>
+        )}
+        {notLinked.length > 0 && (
+          <p className={styles.listWarn} role="status">
+            <TriangleAlert size={14} aria-hidden="true" />
+            <span>
+              {notLinked.map((number) => number.label || formatWhatsAppNumber(number.phone)).join(", ")}{" "}
+              {notLinked.length === 1 ? "is" : "are"} not linked to WhatsApp yet, so {notLinked.length === 1 ? "its" : "their"} chats
+              are not arriving. {canManage ? "Open Numbers to see what to do." : "An administrator can fix this under Numbers."}
             </span>
           </p>
         )}

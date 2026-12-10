@@ -28,6 +28,12 @@ export interface InboxNumber {
   kind: InboxNumberKind;
   status: InboxNumberStatus;
   disconnect_reason: string;
+  /**
+   * Whether WhatsApp's API can use the number. `false` is a phone whose
+   * Business app was never linked to the API: Meta knows it, and sends its
+   * chats nowhere. `null` is "not known yet".
+   */
+  api_linked?: boolean | null;
   owner_user_id: string | null;
   owner_name: string;
   /** The import of the chats already on the phone. */
@@ -170,6 +176,11 @@ export function finishInboxSignup(
   return request<InboxNumber>(`${BASE}/numbers/signup`, json("POST", payload));
 }
 
+/** Ask WhatsApp again whether its API can use a number it could not use before. */
+export function checkInboxNumber(id: string): Promise<InboxNumber> {
+  return request<InboxNumber>(`${BASE}/numbers/${encodeURIComponent(id)}/check`, { method: "POST" });
+}
+
 export function updateInboxNumber(id: string, payload: InboxNumberAccess): Promise<InboxNumber> {
   return request<InboxNumber>(`${BASE}/numbers/${encodeURIComponent(id)}`, json("PATCH", payload));
 }
@@ -299,6 +310,11 @@ const DISCONNECT_REASONS: Record<string, string> = {
   ACCESS_LOST: "the CRM's access to it expired or was withdrawn",
   "Removed in the CRM": "it was removed here",
 };
+
+/** A number that is saved here but whose chats cannot arrive, because Meta has not linked it. */
+export function isNotLinked(number: InboxNumber): boolean {
+  return number.status === "connected" && number.api_linked === false;
+}
 
 export function disconnectReasonText(reason: string): string {
   if (!reason) return "";

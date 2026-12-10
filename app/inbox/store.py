@@ -274,6 +274,20 @@ def as_utc(value) -> Optional[datetime]:
     return value.replace(tzinfo=value.tzinfo or timezone.utc)
 
 
+#: What Meta calls a number its API can send and receive on. A number on the
+#: WhatsApp Business app carries this only once its owner has linked the app
+#: to the API ("coexistence"); until then Meta sends its chats nowhere.
+PLATFORM_CLOUD = "CLOUD_API"
+
+
+def api_linked(number: dict) -> Optional[bool]:
+    """Whether Meta has this number on its API. None: not asked yet, or Meta did not say."""
+    platform = number.get("platform_type")
+    if not platform:
+        return None
+    return platform == PLATFORM_CLOUD
+
+
 def public_number(number: dict, *, manage: bool = False) -> dict:
     row = {
         "id": number["_id"],
@@ -283,6 +297,7 @@ def public_number(number: dict, *, manage: bool = False) -> dict:
         "kind": number.get("kind") or KIND_CLOUD_API,
         "status": number.get("status") or STATUS_CONNECTED,
         "disconnect_reason": number.get("disconnect_reason") or "",
+        "api_linked": api_linked(number),
         "owner_user_id": number.get("owner_user_id"),
         "owner_name": number.get("owner_name") or "",
         "history": {

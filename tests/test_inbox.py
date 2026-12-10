@@ -39,6 +39,10 @@ class Meta:
     def __init__(self):
         self.calls: list[tuple] = []
         self.on_biz_app = True
+        #: What Meta says of the number: "CLOUD_API" once its API can use it.
+        self.platform = "CLOUD_API"
+        #: What it starts saying once our app is subscribed, as after a sign-up.
+        self.platform_once_subscribed: str | None = None
         self.fail_send: graph.GraphError | None = None
         self.fail_info: graph.GraphError | None = None
         self.fail_override: graph.GraphError | None = None
@@ -54,6 +58,8 @@ class Meta:
         if path.endswith("/subscribed_apps"):
             if method == "GET":
                 return {"data": [{"whatsapp_business_api_data": {"id": app_id}} for app_id in self.subscribed]}
+            if self.platform_once_subscribed:
+                self.platform = self.platform_once_subscribed
             return {"success": True}
         if path.endswith("/phone_numbers"):
             return {"data": [{"id": NUMBER, "display_phone_number": "+91 90000 00001"}]}
@@ -76,7 +82,7 @@ class Meta:
                 "display_phone_number": "+91 90000 00001",
                 "verified_name": "Ravi Recruiter",
                 "is_on_biz_app": self.on_biz_app,
-                "platform_type": "CLOUD_API",
+                **({"platform_type": self.platform} if self.platform else {}),
             }
         if path in self.files:
             return {"url": f"https://files.test/{path}", "mime_type": "image/png", "file_size": len(self.files[path])}
@@ -445,6 +451,102 @@ def test_an_api_only_line_is_connected_without_asking_for_phone_history(env):
     chat = as_user(env, "asha").get(f"/api/inbox/chats/{chat_id()}").json()
     assert chat["assigned_to"] is None
     assert len(as_user(env, "asha").get("/api/inbox/chats", params={"view": "unassigned"}).json()["items"]) == 1
+
+
+def test_a_phone_whose_app_was_never_linked_to_the_api_cannot_be_connected_by_hand(env):
+    """Meta lists the phone and gives it an id, but sends its chats nowhere."""
+    env["meta"].platform = "NOT_APPLICABLE"
+    response = as_user(env, "admin").post("/api/inbox/numbers", json={
+        "phone_number_id": NUMBER, "waba_id": WABA, "access_token": "EAAG-a-long-system-user-token-for-tests",
+    })
+    assert response.status_code == 409
+    assert "has not been linked to WhatsApp's API" in response.json()["detail"]
+    assert "Connect with WhatsApp" in response.json()["detail"]
+    assert env["db"][store.NUMBERS].count_documents({}) == 0, "it must not sit in the list looking connected"
+    assert not [path for path in env["meta"].paths("POST") if path.endswith(("/subscribed_apps", "/smb_app_data"))]
+
+
+def test_an_api_line_that_was_never_registered_is_turned_away_as_well(env):
+    env["meta"].on_biz_app = False
+    env["meta"].platform = "NOT_APPLICABLE"
+    response = as_user(env, "admin").post("/api/inbox/numbers", json={
+        "phone_number_id": NUMBER, "waba_id": WABA, "access_token": "EAAG-a-long-system-user-token-for-tests",
+    })
+    assert response.status_code == 409
+    assert "not registered on WhatsApp's Cloud API" in response.json()["detail"]
+
+
+def test_a_number_meta_says_nothing_about_is_connected_as_before(env):
+    env["meta"].platform = ""
+    number = connect(env)
+    assert number["status"] == "connected" and number["api_linked"] is None
+
+
+def test_finishing_the_sign_up_is_what_links_a_phone_so_it_is_asked_again_afterwards(env):
+    env["meta"].platform = "NOT_APPLICABLE"
+    env["meta"].platform_once_subscribed = "CLOUD_API"
+    response = as_user(env, "admin").post("/api/inbox/numbers/signup", json={
+        "code": "AQBhlXsctMxJYbwbrpybxlo9tLPGy", "waba_id": WABA, "owner_user_id": env["people"]["ravi"].id,
+    })
+    assert response.status_code == 201, response.text
+    assert response.json()["api_linked"] is True
+    assert response.json()["history"]["status"] == "requested"
+
+
+def test_a_sign_up_that_did_not_link_the_phone_is_kept_and_shown_for_what_it_is(env):
+    """The code is spent either way, so the number is saved rather than thrown back."""
+    env["meta"].platform = "NOT_APPLICABLE"
+    response = as_user(env, "admin").post("/api/inbox/numbers/signup", json={
+        "code": "AQBhlXsctMxJYbwbrpybxlo9tLPGy", "waba_id": WABA, "owner_user_id": env["people"]["ravi"].id,
+    })
+    assert response.status_code == 201, response.text
+    assert response.json()["api_linked"] is False
+
+
+def test_a_number_saved_before_this_was_checked_is_found_out_and_can_be_checked_again(env):
+    connect(env)
+    numbers = env["db"][store.NUMBERS]
+    numbers.update_one({"_id": NUMBER}, {"$unset": {"platform_type": ""}, "$set": {"history.status": "failed"}})
+    env["meta"].platform = "NOT_APPLICABLE"
+    assert events.check_numbers() == 0, "connected a moment ago: Meta is not asked on every sweep"
+
+    numbers.update_one({"_id": NUMBER}, {"$set": {"checked_at": store.now() - timedelta(minutes=11)}})
+    env["pushed"].clear()
+    assert events.check_numbers() == 1
+    admin = as_user(env, "admin")
+    assert admin.get("/api/inbox/numbers").json()["items"][0]["api_linked"] is False
+    assert [item["type"] for item in env["pushed"]] == ["inbox_number"]
+    assert events.check_numbers() == 0
+
+    # Asking for its chats says what is wrong instead of passing on Meta's refusal.
+    env["meta"].calls.clear()
+    refused = admin.post(f"/api/inbox/numbers/{NUMBER}/sync")
+    assert refused.status_code == 409
+    assert "has not been linked to WhatsApp's API" in refused.json()["detail"]
+    assert not [path for path in env["meta"].paths("POST") if path.endswith("/smb_app_data")]
+
+    # The owner links the app on the phone; the same button now finds that out.
+    env["meta"].platform = "CLOUD_API"
+    linked = admin.post(f"/api/inbox/numbers/{NUMBER}/sync")
+    assert linked.status_code == 200, linked.text
+    assert linked.json()["api_linked"] is True
+    assert linked.json()["history"]["status"] == "requested"
+
+
+def test_an_api_line_that_is_registered_later_is_found_by_checking_again(env):
+    env["meta"].on_biz_app = False
+    env["meta"].platform = "NOT_APPLICABLE"
+    admin = as_user(env, "admin")
+    saved = admin.post("/api/inbox/numbers/signup", json={"code": "AQBhlXsctMxJYbwbrpybxlo9tLPGy", "waba_id": WABA})
+    assert saved.status_code == 201 and saved.json()["api_linked"] is False
+
+    still = admin.post(f"/api/inbox/numbers/{NUMBER}/check")
+    assert still.status_code == 409 and "not registered on WhatsApp's Cloud API" in still.json()["detail"]
+    assert as_user(env, "asha").post(f"/api/inbox/numbers/{NUMBER}/check").status_code in (403, 404)
+
+    env["meta"].platform = "CLOUD_API"
+    again = as_user(env, "admin").post(f"/api/inbox/numbers/{NUMBER}/check")
+    assert again.status_code == 200 and again.json()["api_linked"] is True
 
 
 def test_embedded_signup_spends_the_code_on_the_server_and_finds_the_number(env):
