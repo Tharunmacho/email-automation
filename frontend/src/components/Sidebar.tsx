@@ -45,6 +45,9 @@ const SECTIONS: { label: string; ids: NavId[] }[] = [
   // open it with a different question — "what do I owe today?" for a staff
   // member, "who is sitting on what?" for an admin.
   { label: "Tasks", ids: ["tasks"] },
+  // WhatsApp chats. Beside Tasks because it is the other list of people
+  // waiting on an answer, and its badge means the same thing: somebody is.
+  { label: "Messages", ids: ["inbox"] },
   { label: "Team & operations", ids: ["staff", "attendance", "payroll"] },
   { label: "Quick access", ids: ["data-management", "users", "settings"] },
 ];

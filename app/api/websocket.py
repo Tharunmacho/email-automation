@@ -76,6 +76,20 @@ class ConnectionManager:
                 except Exception:
                     self.disconnect(ws)
 
+    async def broadcast_to_audience(self, user_ids: list, role: str | None, message: dict):
+        """Named accounts and a whole role at once, each open socket told once.
+
+        An administrator who is also named would otherwise hear the same update
+        twice, and the second copy is a second notification sound.
+        """
+        wanted = set(user_ids or [])
+        for ws, user in list(self._users.items()):
+            if user.get("id") in wanted or (role and user.get("role") == role):
+                try:
+                    await ws.send_json(message)
+                except Exception:
+                    self.disconnect(ws)
+
 
 manager = ConnectionManager()
 
@@ -164,7 +178,9 @@ def set_publisher_loop(loop) -> None:
 async def _dispatch(event: dict) -> None:
     target_user_id = event.get("target_user_id")
     target_role = event.get("target_role")
-    if target_user_id:
+    if "target_user_ids" in event:
+        await manager.broadcast_to_audience(event.get("target_user_ids") or [], target_role, event)
+    elif target_user_id:
         await manager.broadcast_to_user(target_user_id, event)
     elif target_role:
         await manager.broadcast_to_role(target_role, event)

@@ -1,0 +1,1092 @@
+"""The shared WhatsApp inbox (`app.inbox`): Meta's webhook in, the Inbox screen's API out.
+
+Every test drives the real routes. Meta is played by `Meta` below, which
+records the Graph calls and answers them; nothing reaches the network.
+
+The cast: one number, a staff member's own phone on the WhatsApp Business app
+(Ravi's, "919000000001"), which Asha was also given. Kumar has no number.
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+from datetime import datetime, timedelta, timezone
+from unittest.mock import patch
+
+import mongomock
+import pytest
+from fastapi.testclient import TestClient
+
+from app.api.routes import app, current_user
+from app.config import settings
+from app.core import security
+from app.db.users import UserRepository, pages_for
+from app.inbox import api as inbox_api
+from app.inbox import events, graph, outbound, store
+
+SECRET = "app-secret-for-tests"
+APP_ID = "2751464248635856"
+NUMBER = "106540352242922"
+WABA = "102290129340398"
+BUSINESS = "919000000001"
+PRIYA = "919876543210"
+
+
+class Meta:
+    """Graph API stand-in: answers every call the inbox makes and remembers it."""
+
+    def __init__(self):
+        self.calls: list[tuple] = []
+        self.on_biz_app = True
+        self.fail_send: graph.GraphError | None = None
+        self.fail_info: graph.GraphError | None = None
+        self.fail_override: graph.GraphError | None = None
+        #: The Meta apps already subscribed to the WABA before the inbox asks.
+        self.subscribed: list[str] = []
+        self.files: dict[str, bytes] = {"media-1": b"\x89PNG fake image bytes"}
+        self.sent = 0
+
+    def request(self, method, path, *, token=None, params=None, json=None):
+        self.calls.append((method, path, json or params))
+        if path == "oauth/access_token":
+            return {"access_token": "business-token-from-signup"}
+        if path.endswith("/subscribed_apps"):
+            if method == "GET":
+                return {"data": [{"whatsapp_business_api_data": {"id": app_id}} for app_id in self.subscribed]}
+            return {"success": True}
+        if path.endswith("/phone_numbers"):
+            return {"data": [{"id": NUMBER, "display_phone_number": "+91 90000 00001"}]}
+        if path.endswith("/smb_app_data"):
+            return {"messaging_product": "whatsapp", "request_id": f"req-{json['sync_type']}"}
+        if path.endswith("/messages"):
+            if self.fail_send:
+                raise self.fail_send
+            self.sent += 1
+            return {"messages": [{"id": f"wamid.SENT{self.sent}"}]}
+        if path == NUMBER and method == "POST":
+            if self.fail_override and json["webhook_configuration"]["override_callback_uri"]:
+                raise self.fail_override
+            return {"success": True}
+        if path == NUMBER:
+            if self.fail_info:
+                raise self.fail_info
+            return {
+                "id": NUMBER,
+                "display_phone_number": "+91 90000 00001",
+                "verified_name": "Ravi Recruiter",
+                "is_on_biz_app": self.on_biz_app,
+                "platform_type": "CLOUD_API",
+            }
+        if path in self.files:
+            return {"url": f"https://files.test/{path}", "mime_type": "image/png", "file_size": len(self.files[path])}
+        raise graph.GraphError("Unsupported get request", code=100, status=400)
+
+    def download(self, url, token, max_bytes):
+        data = self.files[url.rsplit("/", 1)[1]]
+        if len(data) > max_bytes:
+            raise graph.GraphError("too large", code=-1)
+        return data
+
+    def paths(self, method: str) -> list[str]:
+        return [path for verb, path, _ in self.calls if verb == method]
+
+    def overrides(self) -> list[str]:
+        """Each callback address a number was pointed at, in order; "" is a clearing."""
+        return [
+            body["webhook_configuration"]["override_callback_uri"]
+            for verb, path, body in self.calls
+            if verb == "POST" and path == NUMBER
+        ]
+
+
+class MemoryStorage:
+    name = "memory"
+
+    def __init__(self):
+        self.objects: dict[str, bytes] = {}
+
+    def save(self, key, data, content_type=None):
+        self.objects[key] = data
+        return key
+
+    def load(self, key):
+        return self.objects[key]
+
+    def exists(self, key):
+        return key in self.objects
+
+    def delete(self, key):
+        self.objects.pop(key, None)
+
+
+@pytest.fixture
+def env(monkeypatch):
+    monkeypatch.setattr(security, "_ITERATIONS", 1_000)
+    monkeypatch.setattr(settings, "whatsapp_app_secret", SECRET)
+    monkeypatch.setattr(settings, "whatsapp_app_id", APP_ID)
+    monkeypatch.setattr(settings, "whatsapp_webhook_verify_token", "verify-me")
+    monkeypatch.setattr(settings, "whatsapp_embedded_signup_config_id", "")
+    monkeypatch.setattr(settings, "whatsapp_webhook_override_url", "")
+    client = mongomock.MongoClient(tz_aware=True)
+    db = client["inbox"]
+    users = UserRepository(collection=client["users"]["users"])
+    people = {
+        "admin": users.create("admin@adira.test", "pw", name="Admin", role="admin"),
+        "ravi": users.create("ravi@adira.test", "pw", name="Ravi", role="staff"),
+        "asha": users.create("asha@adira.test", "pw", name="Asha", role="staff"),
+        "kumar": users.create("kumar@adira.test", "pw", name="Kumar", role="staff"),
+    }
+    meta = Meta()
+    storage = MemoryStorage()
+    pushed: list[dict] = []
+    with patch("app.inbox.store.get_db", return_value=db), \
+         patch("app.inbox.api.users", users), \
+         patch("app.inbox.api._queued", return_value=False), \
+         patch("app.inbox.events.publish", pushed.append), \
+         patch("app.inbox.graph._request", meta.request), \
+         patch("app.inbox.graph.media_bytes", meta.download), \
+         patch("app.storage.factory.get_storage_backend", lambda name=None: storage):
+        store.ensure_inbox_indexes()
+        yield {
+            "client": TestClient(app), "db": db, "people": people, "meta": meta,
+            "storage": storage, "pushed": pushed,
+        }
+    app.dependency_overrides.clear()
+
+
+def as_user(env, who: str) -> TestClient:
+    app.dependency_overrides[current_user] = lambda: env["people"][who].to_public()
+    return env["client"]
+
+
+def connect(env, **overrides) -> dict:
+    """Ravi's phone, with Asha also given access."""
+    payload = {
+        "phone_number_id": NUMBER,
+        "waba_id": WABA,
+        "access_token": "EAAG-a-long-system-user-token-for-tests",
+        "label": "Ravi's phone",
+        "owner_user_id": env["people"]["ravi"].id,
+        "staff_ids": [env["people"]["asha"].id],
+        **overrides,
+    }
+    response = as_user(env, "admin").post("/api/inbox/numbers", json=payload)
+    assert response.status_code == 201, response.text
+    return response.json()
+
+
+# --------------------------------------------------------------------------- #
+#  Playing Meta
+# --------------------------------------------------------------------------- #
+def envelope(field: str, value: dict, entry_id: str = WABA) -> dict:
+    return {
+        "object": "whatsapp_business_account",
+        "entry": [{
+            "id": entry_id,
+            "changes": [{
+                "field": field,
+                "value": {
+                    "messaging_product": "whatsapp",
+                    "metadata": {"display_phone_number": BUSINESS, "phone_number_id": NUMBER},
+                    **value,
+                },
+            }],
+        }],
+    }
+
+
+def deliver(env, payload: dict, *, signed: bool = True, secret: str = SECRET):
+    raw = json.dumps(payload).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    if signed:
+        headers["X-Hub-Signature-256"] = "sha256=" + hmac.new(secret.encode(), raw, hashlib.sha256).hexdigest()
+    return env["client"].post("/webhooks/whatsapp", content=raw, headers=headers)
+
+
+def stamp(minutes_ago: float = 0) -> str:
+    return str(int((datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).timestamp()))
+
+
+def inbound(text: str = "Hello, is the Dubai job still open?", *, wamid: str = "wamid.IN1", sender: str = PRIYA,
+            minutes_ago: float = 0, name: str = "Priya N", **message) -> dict:
+    body = {"from": sender, "id": wamid, "timestamp": stamp(minutes_ago), "type": "text", "text": {"body": text}}
+    body.update(message)
+    return envelope("messages", {
+        "contacts": [{"profile": {"name": name}, "wa_id": sender}],
+        "messages": [body],
+    })
+
+
+def echo(text: str = "Yes, send your CV please", *, wamid: str = "wamid.ECHO1", to: str = PRIYA,
+         minutes_ago: float = 0) -> dict:
+    return envelope("smb_message_echoes", {
+        "message_echoes": [{
+            "from": BUSINESS, "to": to, "id": wamid, "timestamp": stamp(minutes_ago),
+            "type": "text", "text": {"body": text},
+        }],
+    })
+
+
+def status(wamid: str, state: str, **extra) -> dict:
+    return envelope("messages", {
+        "statuses": [{"id": wamid, "status": state, "timestamp": stamp(), "recipient_id": PRIYA, **extra}],
+    })
+
+
+def chat_id(contact: str = PRIYA) -> str:
+    return f"{NUMBER}:{contact}"
+
+
+def thread(env, who: str = "ravi", contact: str = PRIYA) -> list[dict]:
+    response = as_user(env, who).get(f"/api/inbox/chats/{chat_id(contact)}/messages")
+    assert response.status_code == 200, response.text
+    return response.json()["items"]
+
+
+# --------------------------------------------------------------------------- #
+#  The webhook itself
+# --------------------------------------------------------------------------- #
+def test_meta_can_verify_the_callback_url_only_with_the_right_word(env):
+    ok = env["client"].get("/webhooks/whatsapp", params={
+        "hub.mode": "subscribe", "hub.verify_token": "verify-me", "hub.challenge": "1158201444",
+    })
+    assert ok.status_code == 200
+    assert ok.text == "1158201444"
+    wrong = env["client"].get("/webhooks/whatsapp", params={
+        "hub.mode": "subscribe", "hub.verify_token": "guess", "hub.challenge": "1158201444",
+    })
+    assert wrong.status_code == 403
+
+
+def test_a_webhook_meta_did_not_sign_is_refused_and_nothing_is_kept(env):
+    connect(env)
+    assert deliver(env, inbound(), signed=False).status_code == 401
+    assert deliver(env, inbound(), secret="someone-elses-secret").status_code == 401
+    assert env["db"][store.EVENTS].count_documents({}) == 0
+    assert env["db"][store.MESSAGES].count_documents({}) == 0
+
+
+def test_with_no_app_secret_the_webhook_is_a_closed_door(env, monkeypatch):
+    monkeypatch.setattr(settings, "whatsapp_app_secret", "")
+    assert deliver(env, inbound()).status_code == 503
+
+
+def test_a_message_for_a_number_nobody_connected_is_dropped(env):
+    assert deliver(env, inbound()).status_code == 200
+    assert env["db"][store.CHATS].count_documents({}) == 0
+
+
+# --------------------------------------------------------------------------- #
+#  Messages in
+# --------------------------------------------------------------------------- #
+def test_a_candidates_message_opens_a_chat_assigned_to_the_phones_owner(env):
+    connect(env)
+    assert deliver(env, inbound()).status_code == 200
+
+    chats = as_user(env, "ravi").get("/api/inbox/chats").json()["items"]
+    assert len(chats) == 1
+    chat = chats[0]
+    assert chat["name"] == "Priya N"
+    assert chat["phone"] == "+919876543210"
+    assert chat["unread_count"] == 1
+    assert chat["assigned_to"] == env["people"]["ravi"].id
+    assert chat["last_message"]["text"] == "Hello, is the Dubai job still open?"
+    assert chat["can_reply"] is True
+
+    messages = thread(env)
+    assert [(m["direction"], m["origin"], m["text"]) for m in messages] == [
+        ("in", "contact", "Hello, is the Dubai job still open?"),
+    ]
+
+
+def test_the_same_message_sent_three_times_by_meta_is_shown_once(env):
+    connect(env)
+    for _ in range(3):
+        assert deliver(env, inbound()).status_code == 200
+    assert len(thread(env)) == 1
+    chat = as_user(env, "ravi").get(f"/api/inbox/chats/{chat_id()}").json()
+    assert chat["unread_count"] == 1
+    assert env["db"][store.EVENTS].count_documents({"state": "done"}) == 3
+
+
+def test_a_new_message_is_pushed_to_the_owner_the_people_given_access_and_admins(env):
+    connect(env)
+    env["pushed"].clear()
+    deliver(env, inbound())
+    event = next(item for item in env["pushed"] if item["type"] == "inbox_message")
+    assert sorted(event["target_user_ids"]) == sorted([env["people"]["ravi"].id, env["people"]["asha"].id])
+    assert event["target_role"] == "admin"
+    assert event["message"]["text"] == "Hello, is the Dubai job still open?"
+    assert event["chat"]["unread_count"] == 1
+
+
+def test_messages_stamped_with_the_same_second_keep_the_order_they_arrived_in(env):
+    connect(env)
+    same_second = stamp()
+    for index in range(5):
+        payload = inbound(f"line {index}", wamid=f"wamid.BURST{index}")
+        payload["entry"][0]["changes"][0]["value"]["messages"][0]["timestamp"] = same_second
+        deliver(env, payload)
+    assert [m["text"] for m in thread(env)] == [f"line {index}" for index in range(5)]
+
+
+def test_what_the_owner_sends_from_their_phone_appears_as_theirs_and_clears_unread(env):
+    connect(env)
+    deliver(env, inbound(minutes_ago=2))
+    deliver(env, echo())
+
+    messages = thread(env)
+    assert [(m["direction"], m["origin"]) for m in messages] == [("in", "contact"), ("out", "phone_app")]
+    assert messages[1]["sender_name"] == "Ravi"
+    assert messages[1]["status"] == "sent"
+    chat = as_user(env, "ravi").get(f"/api/inbox/chats/{chat_id()}").json()
+    assert chat["unread_count"] == 0
+    assert chat["last_message"]["direction"] == "out"
+
+
+def test_a_message_the_candidate_deletes_or_edits_changes_the_one_on_screen(env):
+    connect(env)
+    deliver(env, inbound("My pasport number is K1234567", wamid="wamid.TYPO"))
+    deliver(env, envelope("messages", {"messages": [{
+        "from": PRIYA, "id": "wamid.EDIT", "timestamp": stamp(), "type": "edit",
+        "edit": {"original_message_id": "wamid.TYPO",
+                 "message": {"type": "text", "text": {"body": "My passport number is K1234567"}}},
+    }]}))
+    edited = thread(env)
+    assert len(edited) == 1
+    assert edited[0]["text"] == "My passport number is K1234567"
+    assert edited[0]["edited"] is True
+
+    deliver(env, envelope("messages", {"messages": [{
+        "from": PRIYA, "id": "wamid.REVOKE", "timestamp": stamp(), "type": "revoke",
+        "revoke": {"original_message_id": "wamid.TYPO"},
+    }]}))
+    gone = thread(env)
+    assert len(gone) == 1
+    assert gone[0]["revoked"] is True
+    assert gone[0]["text"] == ""
+    chat = as_user(env, "ravi").get(f"/api/inbox/chats/{chat_id()}").json()
+    assert chat["last_message"]["text"] == "This message was deleted"
+
+
+# --------------------------------------------------------------------------- #
+#  Who sees what
+# --------------------------------------------------------------------------- #
+def test_only_the_owner_people_given_access_and_admins_can_see_a_numbers_chats(env):
+    connect(env)
+    deliver(env, inbound())
+
+    for who in ("ravi", "asha", "admin"):
+        assert len(as_user(env, who).get("/api/inbox/chats").json()["items"]) == 1, who
+        assert as_user(env, who).get(f"/api/inbox/chats/{chat_id()}/messages").status_code == 200, who
+
+    kumar = as_user(env, "kumar")
+    assert kumar.get("/api/inbox/numbers").json()["items"] == []
+    assert kumar.get("/api/inbox/chats").json()["items"] == []
+    assert kumar.get(f"/api/inbox/chats/{chat_id()}").status_code == 404
+    assert kumar.get(f"/api/inbox/chats/{chat_id()}/messages").status_code == 404
+    assert kumar.post(f"/api/inbox/chats/{chat_id()}/messages", json={"text": "hi"}).status_code == 404
+    assert kumar.get("/api/inbox/chats", params={"number": NUMBER}).status_code == 404
+
+
+def test_only_an_administrator_can_connect_or_change_a_number(env):
+    connect(env)
+    ravi = as_user(env, "ravi")
+    assert ravi.post("/api/inbox/numbers", json={
+        "phone_number_id": "999999", "waba_id": "888888", "access_token": "x" * 40,
+    }).status_code == 403
+    assert ravi.patch(f"/api/inbox/numbers/{NUMBER}", json={"label": "Mine"}).status_code == 403
+    assert ravi.delete(f"/api/inbox/numbers/{NUMBER}").status_code == 403
+    listed = ravi.get("/api/inbox/numbers").json()["items"][0]
+    assert "staff_ids" not in listed and "waba_id" not in listed
+
+
+def test_the_inbox_page_is_on_every_roles_floor(env):
+    for role in ("admin", "manager", "finance_manager", "staff"):
+        assert "inbox" in pages_for(role), role
+
+
+# --------------------------------------------------------------------------- #
+#  Connecting a number
+# --------------------------------------------------------------------------- #
+def test_connecting_a_phone_subscribes_to_it_and_asks_for_its_contacts_and_chats(env):
+    number = connect(env)
+    assert number["kind"] == "business_app"
+    assert number["phone"] == "919000000001"
+    assert number["owner_name"] == "Ravi"
+    assert number["history"]["status"] == "requested"
+
+    posts = env["meta"].paths("POST")
+    assert f"{WABA}/subscribed_apps" in posts
+    synced = [body["sync_type"] for verb, path, body in env["meta"].calls if path.endswith("/smb_app_data")]
+    assert synced == ["smb_app_state_sync", "history"]
+
+
+def test_a_numbers_token_is_never_stored_or_returned_in_the_clear(env):
+    connect(env)
+    stored = env["db"][store.NUMBERS].find_one({"_id": NUMBER})
+    assert "EAAG-a-long-system-user-token-for-tests" not in json.dumps(stored, default=str)
+    assert store.token_for(stored) == "EAAG-a-long-system-user-token-for-tests"
+    listed = as_user(env, "admin").get("/api/inbox/numbers").json()["items"][0]
+    assert listed["has_token"] is True
+    assert "token" not in {key for key in listed if key != "has_token"}
+    assert "EAAG" not in json.dumps(listed)
+
+
+def test_an_api_only_line_is_connected_without_asking_for_phone_history(env):
+    env["meta"].on_biz_app = False
+    number = connect(env, owner_user_id=None, label="Gulf hiring line")
+    assert number["kind"] == "cloud_api"
+    assert number["history"]["status"] == "none"
+    assert not [path for path in env["meta"].paths("POST") if path.endswith("/smb_app_data")]
+    # A shared line has no owner, so its chats start unassigned.
+    deliver(env, inbound())
+    chat = as_user(env, "asha").get(f"/api/inbox/chats/{chat_id()}").json()
+    assert chat["assigned_to"] is None
+    assert len(as_user(env, "asha").get("/api/inbox/chats", params={"view": "unassigned"}).json()["items"]) == 1
+
+
+def test_embedded_signup_spends_the_code_on_the_server_and_finds_the_number(env):
+    response = as_user(env, "admin").post("/api/inbox/numbers/signup", json={
+        "code": "AQBhlXsctMxJYbwbrpybxlo9tLPGy", "waba_id": WABA,
+        "owner_user_id": env["people"]["ravi"].id,
+    })
+    assert response.status_code == 201, response.text
+    assert response.json()["id"] == NUMBER
+    exchange = next(body for verb, path, body in env["meta"].calls if path == "oauth/access_token")
+    assert exchange["code"] == "AQBhlXsctMxJYbwbrpybxlo9tLPGy"
+    assert exchange["client_secret"] == SECRET
+    stored = env["db"][store.NUMBERS].find_one({"_id": NUMBER})
+    assert store.token_for(stored) == "business-token-from-signup"
+
+
+def test_removing_a_number_hides_it_and_purging_deletes_what_it_held(env):
+    connect(env)
+    deliver(env, inbound())
+    admin = as_user(env, "admin")
+
+    assert admin.delete(f"/api/inbox/numbers/{NUMBER}").json()["status"] == "removed"
+    assert as_user(env, "ravi").get("/api/inbox/numbers").json()["items"] == []
+    assert f"{WABA}/subscribed_apps" in env["meta"].paths("DELETE")
+    # Meta keeps sending for a moment; a removed number takes nothing new.
+    deliver(env, inbound("still there?", wamid="wamid.LATE"))
+    assert env["db"][store.MESSAGES].count_documents({}) == 1
+
+    purged = as_user(env, "admin").delete(f"/api/inbox/numbers/{NUMBER}", params={"purge": True}).json()
+    assert purged["chats"] == 1 and purged["messages"] == 1
+    assert env["db"][store.NUMBERS].count_documents({}) == 0
+    assert env["db"][store.CHATS].count_documents({}) == 0
+
+
+# --------------------------------------------------------------------------- #
+#  A Meta app shared with the WhatsApp bot
+# --------------------------------------------------------------------------- #
+HERE = "https://api.adira.test/webhooks/whatsapp"
+
+
+def test_on_an_app_shared_with_the_bot_a_number_is_routed_here_and_nothing_else_moves(env, monkeypatch):
+    """The app's own callback is the bot's. Only the connected number comes here."""
+    monkeypatch.setattr(settings, "whatsapp_webhook_override_url", HERE)
+    env["meta"].subscribed = [APP_ID]  # the bot's app already listens to this account
+
+    connect(env)
+    assert env["meta"].overrides() == [HERE]
+    override = next(body for verb, path, body in env["meta"].calls if verb == "POST" and path == NUMBER)
+    assert override["webhook_configuration"]["verify_token"] == "verify-me"
+    # Subscribing again would clear a callback override on the account: the bot's.
+    assert f"{WABA}/subscribed_apps" not in env["meta"].paths("POST")
+    # The address is set before the phone is asked for its chats, so they arrive here.
+    order = [path for verb, path, _ in env["meta"].calls if verb == "POST"]
+    assert order.index(NUMBER) < order.index(f"{NUMBER}/smb_app_data")
+
+    as_user(env, "admin").delete(f"/api/inbox/numbers/{NUMBER}")
+    assert env["meta"].paths("DELETE") == [], "the bot still needs the app subscribed"
+    assert env["meta"].overrides() == [HERE], "cleared, the number's chats would go to the bot"
+
+
+def test_a_subscription_the_inbox_made_is_undone_when_its_last_number_goes(env, monkeypatch):
+    monkeypatch.setattr(settings, "whatsapp_webhook_override_url", HERE)
+    connect(env)
+    assert f"{WABA}/subscribed_apps" in env["meta"].paths("POST")
+
+    as_user(env, "admin").delete(f"/api/inbox/numbers/{NUMBER}")
+    assert env["meta"].paths("DELETE") == [f"{WABA}/subscribed_apps"]
+    assert env["meta"].overrides() == [HERE, ""]
+
+
+def test_a_number_that_cannot_be_routed_here_is_not_left_half_connected(env, monkeypatch):
+    monkeypatch.setattr(settings, "whatsapp_webhook_override_url", HERE)
+    env["meta"].fail_override = graph.GraphError("Callback verification failed", code=2200, status=400)
+
+    response = as_user(env, "admin").post("/api/inbox/numbers", json={
+        "phone_number_id": NUMBER, "waba_id": WABA, "access_token": "EAAG-a-long-system-user-token-for-tests",
+    })
+    assert response.status_code == 502
+    assert "Callback verification failed" in response.json()["detail"]
+    assert env["db"][store.NUMBERS].count_documents({}) == 0
+    assert env["meta"].paths("DELETE") == [f"{WABA}/subscribed_apps"], "or its chats would reach the bot"
+
+
+def test_the_override_needs_a_verify_word_before_anything_is_asked_of_meta(env, monkeypatch):
+    monkeypatch.setattr(settings, "whatsapp_webhook_override_url", HERE)
+    monkeypatch.setattr(settings, "whatsapp_webhook_verify_token", "")
+    response = as_user(env, "admin").post("/api/inbox/numbers", json={
+        "phone_number_id": NUMBER, "waba_id": WABA, "access_token": "EAAG-a-long-system-user-token-for-tests",
+    })
+    assert response.status_code == 503
+    assert env["meta"].calls == []
+
+
+def test_a_number_whose_access_was_withdrawn_is_found_without_a_webhook(env):
+    """`account_update` goes to the app's own callback, which may be the bot's."""
+    connect(env)
+    assert events.check_numbers() == 0, "just connected: not due yet"
+
+    env["db"][store.NUMBERS].update_one(
+        {"_id": NUMBER}, {"$set": {"checked_at": store.now() - events.NUMBER_CHECK_EVERY - timedelta(minutes=1)}},
+    )
+    env["meta"].fail_info = graph.GraphError("Error validating access token", code=190, status=401)
+    env["pushed"].clear()
+    assert events.check_numbers() == 1
+
+    number = as_user(env, "ravi").get("/api/inbox/numbers").json()["items"][0]
+    assert (number["status"], number["disconnect_reason"]) == ("disconnected", "ACCESS_LOST")
+    assert [item["type"] for item in env["pushed"]] == ["inbox_number"]
+    assert events.check_numbers() == 0, "a disconnected number is not asked about again"
+
+
+def test_a_slow_answer_from_meta_does_not_disconnect_a_number(env):
+    connect(env)
+    env["db"][store.NUMBERS].update_one({"_id": NUMBER}, {"$unset": {"checked_at": ""}})
+    env["meta"].fail_info = graph.GraphError("Could not reach Meta: ReadTimeout")
+    assert events.check_numbers() == 1
+    assert as_user(env, "ravi").get("/api/inbox/numbers").json()["items"][0]["status"] == "connected"
+
+
+def test_a_reply_refused_for_a_dead_token_marks_the_number_disconnected(env):
+    connect(env)
+    deliver(env, inbound())
+    env["meta"].fail_send = graph.GraphError("Error validating access token", code=190, status=401)
+    failed = as_user(env, "ravi").post(f"/api/inbox/chats/{chat_id()}/messages", json={"text": "Hello"})
+    assert failed.json()["status"] == "failed"
+    chat = as_user(env, "ravi").get(f"/api/inbox/chats/{chat_id()}").json()
+    assert (chat["can_reply"], chat["reason"]) == (False, "number_disconnected")
+
+
+# --------------------------------------------------------------------------- #
+#  Replying
+# --------------------------------------------------------------------------- #
+def test_a_reply_inside_the_window_goes_out_and_carries_the_senders_name(env):
+    connect(env)
+    deliver(env, inbound())
+    seen = thread(env, "asha")[-1]["id"]
+
+    response = as_user(env, "asha").post(
+        f"/api/inbox/chats/{chat_id()}/messages", json={"text": "  Yes, it is. Please share your CV.  ", "seen": seen},
+    )
+    assert response.status_code == 201, response.text
+    sent = response.json()
+    assert sent["status"] == "sent"
+    assert sent["origin"] == "inbox"
+    assert sent["sender_name"] == "Asha"
+    assert sent["text"] == "Yes, it is. Please share your CV."
+
+    verb, path, body = next(call for call in env["meta"].calls if call[1].endswith("/messages"))
+    assert (verb, path) == ("POST", f"{NUMBER}/messages")
+    assert body["to"] == PRIYA
+    assert body["text"]["body"] == "Yes, it is. Please share your CV."
+    chat = as_user(env, "asha").get(f"/api/inbox/chats/{chat_id()}").json()
+    assert chat["unread_count"] == 0
+
+
+def test_free_text_is_refused_once_24_hours_have_passed_and_nothing_is_sent(env):
+    connect(env)
+    deliver(env, inbound(minutes_ago=24 * 60 + 5))
+    chat = as_user(env, "ravi").get(f"/api/inbox/chats/{chat_id()}").json()
+    assert chat["can_reply"] is False
+    assert chat["reason"] == "window_closed"
+
+    response = as_user(env, "ravi").post(f"/api/inbox/chats/{chat_id()}/messages", json={"text": "Are you there?"})
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "window_closed"
+    assert not [path for path in env["meta"].paths("POST") if path.endswith("/messages")]
+    assert len(thread(env)) == 1
+
+
+def test_a_chat_that_only_has_phone_history_cannot_be_replied_to_from_the_inbox(env):
+    """Meta opens the reply window only for a message that arrives after connecting."""
+    connect(env)
+    deliver(env, echo())
+    response = as_user(env, "ravi").post(f"/api/inbox/chats/{chat_id()}/messages", json={"text": "Hello"})
+    assert response.status_code == 409
+    assert response.json()["detail"]["code"] == "window_not_open"
+
+
+def test_a_second_reply_is_stopped_when_someone_else_answered_first(env):
+    connect(env)
+    deliver(env, inbound())
+    seen = thread(env)[-1]["id"]
+    # Ravi answers from his phone while Asha is still typing in the inbox.
+    deliver(env, echo("Yes, still open"))
+
+    response = as_user(env, "asha").post(
+        f"/api/inbox/chats/{chat_id()}/messages", json={"text": "Yes it is open", "seen": seen},
+    )
+    assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["code"] == "someone_replied"
+    assert "Ravi" in detail["message"] and "phone" in detail["message"]
+    assert not [path for path in env["meta"].paths("POST") if path.endswith("/messages")]
+
+    # Having read it, she may still send.
+    seen = thread(env, "asha")[-1]["id"]
+    again = as_user(env, "asha").post(
+        f"/api/inbox/chats/{chat_id()}/messages", json={"text": "Also send your passport copy", "seen": seen},
+    )
+    assert again.status_code == 201
+
+
+def test_a_message_meta_refuses_stays_in_the_chat_with_the_reason_and_can_be_retried(env):
+    connect(env)
+    deliver(env, inbound())
+    env["meta"].fail_send = graph.GraphError("Message undeliverable", code=131026, status=400)
+
+    failed = as_user(env, "ravi").post(f"/api/inbox/chats/{chat_id()}/messages", json={"text": "Hello Priya"})
+    assert failed.status_code == 201
+    message = failed.json()
+    assert message["status"] == "failed"
+    assert message["error"] == {"code": 131026, "message": "Message undeliverable"}
+
+    env["meta"].fail_send = None
+    retried = as_user(env, "ravi").post(f"/api/inbox/messages/{message['id']}/retry")
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["status"] == "sent"
+    assert retried.json()["error"] is None
+    assert [m["text"] for m in thread(env)] == ["Hello, is the Dubai job still open?", "Hello Priya"]
+
+
+# --------------------------------------------------------------------------- #
+#  Delivery reports
+# --------------------------------------------------------------------------- #
+def sent_message(env) -> dict:
+    connect(env)
+    deliver(env, inbound())
+    return as_user(env, "ravi").post(f"/api/inbox/chats/{chat_id()}/messages", json={"text": "Hello Priya"}).json()
+
+
+def test_ticks_move_forward_and_never_back(env):
+    message = sent_message(env)
+    deliver(env, status("wamid.SENT1", "read"))
+    deliver(env, status("wamid.SENT1", "delivered"))  # late, out of order
+    deliver(env, status("wamid.SENT1", "sent"))
+    assert thread(env)[-1]["status"] == "read"
+    pushed = [item for item in env["pushed"] if item["type"] == "inbox_status"]
+    assert [item["status"] for item in pushed] == ["read"]
+    assert pushed[0]["message_id"] == message["id"]
+
+
+def test_a_report_that_arrives_before_its_message_is_applied_when_the_message_lands(env):
+    connect(env)
+    deliver(env, inbound(minutes_ago=1))
+    deliver(env, status("wamid.ECHO1", "delivered"))
+    assert env["db"][store.ORPHAN_STATUSES].count_documents({}) == 1
+    deliver(env, echo())
+    assert thread(env)[-1]["status"] == "delivered"
+    assert env["db"][store.ORPHAN_STATUSES].count_documents({}) == 0
+
+
+def test_a_failure_report_shows_metas_reason(env):
+    sent_message(env)
+    deliver(env, status("wamid.SENT1", "failed", errors=[{
+        "code": 131047, "title": "Re-engagement message",
+        "error_data": {"details": "More than 24 hours have passed since the customer last replied."},
+    }]))
+    last = thread(env)[-1]
+    assert last["status"] == "failed"
+    assert last["error"]["code"] == 131047
+    assert "24 hours" in last["error"]["message"]
+
+
+# --------------------------------------------------------------------------- #
+#  The chats already on the phone
+# --------------------------------------------------------------------------- #
+def history(threads: list, progress: int = 55) -> dict:
+    return envelope("history", {
+        "history": [{"metadata": {"phase": 0, "chunk_order": 1, "progress": progress}, "threads": threads}],
+    })
+
+
+def old(minutes: int) -> str:
+    return stamp(minutes_ago=minutes)
+
+
+def test_phone_history_is_imported_in_order_without_marking_anything_unread(env):
+    connect(env)
+    payload = history([
+        {"id": PRIYA, "messages": [
+            {"from": BUSINESS, "id": "wamid.H1", "timestamp": old(3000), "type": "text",
+             "text": {"body": "We have an opening for electricians in Dubai"}, "history_context": {"status": "read"}},
+            {"from": PRIYA, "id": "wamid.H2", "timestamp": old(2990), "type": "text",
+             "text": {"body": "I am interested"}, "history_context": {"status": "read"}},
+            {"from": BUSINESS, "id": "wamid.H3", "timestamp": old(2980), "type": "media_placeholder",
+             "history_context": {"status": "delivered"}},
+        ]},
+        {"id": "971501234567", "messages": [
+            {"from": BUSINESS, "id": "wamid.H4", "timestamp": old(5000), "type": "text",
+             "text": {"body": "Your visa is stamped"}, "history_context": {"status": "delivered"}},
+        ]},
+    ])
+    assert deliver(env, payload).status_code == 200
+    assert deliver(env, payload).status_code == 200  # Meta repeats itself here too
+
+    chats = as_user(env, "ravi").get("/api/inbox/chats").json()["items"]
+    assert [chat["phone"] for chat in chats] == ["+919876543210", "+971501234567"]
+    assert all(chat["unread_count"] == 0 for chat in chats)
+    assert all(chat["can_reply"] is False for chat in chats), "history never opens Meta's reply window"
+
+    messages = thread(env)
+    assert [(m["direction"], m["origin"], m["type"]) for m in messages] == [
+        ("out", "history", "text"), ("in", "history", "text"), ("out", "history", "media_placeholder"),
+    ]
+    assert messages[0]["status"] == "read"
+    assert messages[0]["sender_name"] == "Ravi"
+
+    number = as_user(env, "admin").get("/api/inbox/numbers").json()["items"][0]
+    assert number["history"] == {"status": "syncing", "progress": 55}
+    deliver(env, history([], progress=100))
+    number = as_user(env, "admin").get("/api/inbox/numbers").json()["items"][0]
+    assert number["history"] == {"status": "done", "progress": 100}
+
+
+def test_a_history_photo_arrives_later_and_fills_its_placeholder(env):
+    connect(env)
+    deliver(env, history([{"id": PRIYA, "messages": [
+        {"from": BUSINESS, "id": "wamid.H3", "timestamp": old(200), "type": "media_placeholder",
+         "history_context": {"status": "delivered"}},
+    ]}]))
+    deliver(env, envelope("history", {"message_echoes": [{
+        "from": BUSINESS, "to": PRIYA, "id": "wamid.H3", "timestamp": old(200), "type": "image",
+        "image": {"caption": "Offer letter", "mime_type": "image/png", "sha256": "abc", "id": "media-1"},
+    }]}))
+    messages = thread(env)
+    assert len(messages) == 1
+    assert messages[0]["type"] == "image"
+    assert messages[0]["text"] == "Offer letter"
+    assert messages[0]["media"]["state"] == "stored"
+
+
+def test_a_phone_that_declines_to_share_history_is_recorded_as_such(env):
+    connect(env)
+    deliver(env, envelope("history", {"history": [{"errors": [{
+        "code": 2593109, "title": "History sync is turned off by the business from the WhatsApp Business App",
+    }]}]}))
+    number = as_user(env, "admin").get("/api/inbox/numbers").json()["items"][0]
+    assert number["history"]["status"] == "declined"
+
+
+def test_names_from_the_phones_address_book_label_its_chats(env):
+    connect(env)
+    deliver(env, inbound(name="~P"))
+    deliver(env, envelope("smb_app_state_sync", {"state_sync": [{
+        "type": "contact", "action": "add",
+        "contact": {"full_name": "Priya Electrician Dubai", "first_name": "Priya", "phone_number": PRIYA},
+        "metadata": {"timestamp": stamp()},
+    }]}))
+    chat = as_user(env, "ravi").get(f"/api/inbox/chats/{chat_id()}").json()
+    assert chat["name"] == "Priya Electrician Dubai"
+    assert len(as_user(env, "ravi").get("/api/inbox/chats", params={"q": "electrician"}).json()["items"]) == 1
+
+    deliver(env, envelope("smb_app_state_sync", {"state_sync": [{
+        "type": "contact", "action": "remove", "contact": {"phone_number": PRIYA},
+        "metadata": {"timestamp": stamp()},
+    }]}))
+    chat = as_user(env, "ravi").get(f"/api/inbox/chats/{chat_id()}").json()
+    assert chat["name"] == "~P"
+
+
+# --------------------------------------------------------------------------- #
+#  Files
+# --------------------------------------------------------------------------- #
+def photo(media_id: str = "media-1", wamid: str = "wamid.PHOTO") -> dict:
+    return inbound(wamid=wamid, type="image",
+                   image={"id": media_id, "mime_type": "image/png", "sha256": "abc", "caption": "My passport"})
+
+
+def test_a_photo_is_stored_at_once_and_served_only_to_people_who_can_read_the_chat(env):
+    connect(env)
+    deliver(env, photo())
+    message = thread(env)[0]
+    assert message["type"] == "image"
+    assert message["text"] == "My passport"
+    assert message["media"]["state"] == "stored"
+    assert len(env["storage"].objects) == 1
+
+    served = as_user(env, "asha").get(f"/api/inbox/messages/{message['id']}/media")
+    assert served.status_code == 200
+    assert served.content == b"\x89PNG fake image bytes"
+    assert served.headers["content-type"] == "image/png"
+    assert served.headers["content-disposition"].startswith("inline")
+    assert as_user(env, "kumar").get(f"/api/inbox/messages/{message['id']}/media").status_code == 404
+
+
+def test_a_file_that_cannot_be_fetched_is_retried_then_marked_unavailable(env):
+    connect(env)
+    deliver(env, photo(media_id="media-gone"))
+    assert thread(env)[0]["media"]["state"] == "pending"
+    for _ in range(events.MAX_MEDIA_ATTEMPTS):
+        events.fetch_pending_media()
+    message = thread(env)[0]
+    assert message["media"]["state"] == "unavailable"
+    assert as_user(env, "ravi").get(f"/api/inbox/messages/{message['id']}/media").status_code == 404
+
+
+def test_a_file_that_cannot_be_stored_right_now_is_kept_for_later_not_written_off(env):
+    """Storage being down is our problem, and must not cost anybody their photo."""
+    connect(env)
+    real_save = env["storage"].save
+
+    def down(key, data, content_type=None):
+        raise OSError("disk is full")
+
+    env["storage"].save = down
+    assert deliver(env, photo()).status_code == 200, "Meta is still told we have it"
+    for _ in range(events.MAX_MEDIA_ATTEMPTS + 2):
+        assert events.fetch_pending_media() == 0
+    assert thread(env)[0]["media"]["state"] == "pending"
+
+    env["storage"].save = real_save
+    assert events.sweep()["media"] == 1
+    assert thread(env)[0]["media"]["state"] == "stored"
+
+
+def test_a_file_larger_than_the_limit_is_listed_but_not_stored(env, monkeypatch):
+    monkeypatch.setattr(settings, "inbox_media_max_bytes", 4)
+    connect(env)
+    deliver(env, photo())
+    assert thread(env)[0]["media"]["state"] == "too_large"
+    assert env["storage"].objects == {}
+
+
+def test_a_document_that_is_not_safe_to_show_in_place_is_sent_as_a_download(env):
+    env["meta"].files["media-html"] = b"<script>alert(1)</script>"
+    connect(env)
+    deliver(env, inbound(wamid="wamid.DOC", type="document",
+                         document={"id": "media-html", "mime_type": "text/html", "filename": "விண்ணப்பம்.html"}))
+    message = thread(env)[0]
+    served = as_user(env, "ravi").get(f"/api/inbox/messages/{message['id']}/media")
+    assert served.status_code == 200
+    assert served.headers["content-disposition"].startswith("attachment")
+    assert served.headers["x-content-type-options"] == "nosniff"
+
+
+# --------------------------------------------------------------------------- #
+#  Candidates
+# --------------------------------------------------------------------------- #
+def candidate(env, _id: str, name: str, phone: str, e164: str | None = None) -> None:
+    env["db"]["candidates"].insert_one({
+        "_id": _id, "candidate_code": f"C-{_id}", "phone_key": phone[-10:],
+        "profile": {"full_name": name, "phone": phone, "phone_e164": e164},
+        "evaluation_status": "shortlisted",
+    })
+
+
+def test_a_chat_is_linked_to_the_candidate_whose_number_it_is(env):
+    candidate(env, "c1", "Priya Natarajan", "9876543210", "+919876543210")
+    connect(env)
+    deliver(env, inbound(name="~P"))
+    chat = as_user(env, "ravi").get(f"/api/inbox/chats/{chat_id()}").json()
+    assert chat["candidate"] == {
+        "id": "c1", "name": "Priya Natarajan", "code": "C-c1", "status": "shortlisted", "assigned_staff_name": "",
+    }
+    assert chat["name"] == "Priya Natarajan"
+    assert len(as_user(env, "ravi").get("/api/inbox/chats", params={"q": "natarajan"}).json()["items"]) == 1
+
+
+def test_the_same_last_ten_digits_in_another_country_is_not_the_same_person(env):
+    # A UAE number sharing its last ten digits with the Indian one that wrote in.
+    candidate(env, "c2", "Somebody Else", "+971 9876543210", "+9719876543210")
+    connect(env)
+    deliver(env, inbound())
+    assert as_user(env, "ravi").get(f"/api/inbox/chats/{chat_id()}").json()["candidate"] is None
+
+
+def test_two_candidates_on_one_number_are_left_for_a_person_to_choose(env):
+    candidate(env, "c1", "Priya Natarajan", "9876543210")
+    candidate(env, "c3", "Priya N (duplicate)", "09876543210")
+    connect(env)
+    deliver(env, inbound())
+    ravi = as_user(env, "ravi")
+    assert ravi.get(f"/api/inbox/chats/{chat_id()}").json()["candidate"] is None
+
+    linked = ravi.post(f"/api/inbox/chats/{chat_id()}/candidate", json={"candidate_id": "c1"})
+    assert linked.status_code == 200
+    assert linked.json()["candidate"]["id"] == "c1"
+    assert ravi.post(f"/api/inbox/chats/{chat_id()}/candidate", json={"candidate_id": "nope"}).status_code == 404
+    assert ravi.post(f"/api/inbox/chats/{chat_id()}/candidate", json={}).json()["candidate"] is None
+
+
+def test_deleting_a_candidate_takes_their_chats_and_files_with_them(env):
+    candidate(env, "c1", "Priya Natarajan", "9876543210", "+919876543210")
+    connect(env)
+    deliver(env, photo())
+    deliver(env, inbound("Other person", wamid="wamid.OTHER", sender="919111111111", name="Someone"))
+    assert len(env["storage"].objects) == 1
+
+    removed = events.purge_chats({"candidate_id": "c1"})
+    assert removed == {"chats": 1, "messages": 1}
+    assert env["storage"].objects == {}
+    assert [chat["_id"] for chat in env["db"][store.CHATS].find()] == [chat_id("919111111111")]
+
+
+# --------------------------------------------------------------------------- #
+#  Working a chat
+# --------------------------------------------------------------------------- #
+def test_opening_a_chat_marks_it_read_for_everyone(env):
+    connect(env)
+    deliver(env, inbound())
+    assert as_user(env, "asha").post(f"/api/inbox/chats/{chat_id()}/read").json()["unread_count"] == 0
+    assert as_user(env, "ravi").get("/api/inbox/chats", params={"view": "unread"}).json()["items"] == []
+    assert as_user(env, "ravi").get("/api/inbox/numbers").json()["items"][0]["unread"] == 0
+
+
+def test_the_rail_badge_counts_chats_waiting_on_this_account_only(env):
+    connect(env)
+    deliver(env, inbound())  # Ravi's phone, so the chat starts out his
+    deliver(env, inbound("Second person", wamid="wamid.IN9", sender="919111111111", name="Someone"))
+
+    def waiting(who: str) -> int:
+        return as_user(env, who).get("/api/inbox/unread").json()["chats"]
+
+    assert waiting("ravi") == 2
+    assert waiting("asha") == 0, "she can read them, but they are waiting on Ravi"
+    assert waiting("admin") == 0
+    assert waiting("kumar") == 0
+
+    as_user(env, "ravi").patch(f"/api/inbox/chats/{chat_id()}", json={"assigned_to": None})
+    assert (waiting("ravi"), waiting("asha"), waiting("admin"), waiting("kumar")) == (2, 1, 1, 0)
+
+    as_user(env, "asha").post(f"/api/inbox/chats/{chat_id()}/read")
+    as_user(env, "ravi").patch(f"/api/inbox/chats/{chat_id('919111111111')}", json={"status": "closed"})
+    assert (waiting("ravi"), waiting("asha")) == (0, 0)
+
+
+def test_a_chat_can_be_handed_to_someone_with_access_and_to_nobody_else(env):
+    connect(env)
+    deliver(env, inbound())
+    ravi = as_user(env, "ravi")
+    asha_id = env["people"]["asha"].id
+
+    moved = ravi.patch(f"/api/inbox/chats/{chat_id()}", json={"assigned_to": asha_id})
+    assert moved.status_code == 200
+    assert moved.json()["assigned_name"] == "Asha"
+    assert len(as_user(env, "asha").get("/api/inbox/chats", params={"view": "mine"}).json()["items"]) == 1
+    assert as_user(env, "ravi").get("/api/inbox/chats", params={"view": "mine"}).json()["items"] == []
+
+    refused = as_user(env, "ravi").patch(
+        f"/api/inbox/chats/{chat_id()}", json={"assigned_to": env["people"]["kumar"].id},
+    )
+    assert refused.status_code == 422
+    freed = as_user(env, "ravi").patch(f"/api/inbox/chats/{chat_id()}", json={"assigned_to": None})
+    assert freed.json()["assigned_to"] is None
+
+
+def test_a_closed_chat_leaves_the_list_and_reopens_when_the_candidate_writes_again(env):
+    connect(env)
+    deliver(env, inbound(minutes_ago=5))
+    ravi = as_user(env, "ravi")
+    assert ravi.patch(f"/api/inbox/chats/{chat_id()}", json={"status": "closed"}).json()["status"] == "closed"
+    assert ravi.get("/api/inbox/chats").json()["items"] == []
+    assert len(ravi.get("/api/inbox/chats", params={"view": "closed"}).json()["items"]) == 1
+
+    deliver(env, inbound("One more question", wamid="wamid.IN2"))
+    assert len(ravi.get("/api/inbox/chats").json()["items"]) == 1
+
+
+def test_a_screen_that_lost_its_connection_can_ask_for_only_what_it_missed(env):
+    connect(env)
+    for index in range(4):
+        deliver(env, inbound(f"message {index}", wamid=f"wamid.M{index}", minutes_ago=10 - index))
+    ravi = as_user(env, "ravi")
+    everything = thread(env)
+    missed = ravi.get(f"/api/inbox/chats/{chat_id()}/messages", params={"after": everything[1]["id"]}).json()
+    assert [m["text"] for m in missed["items"]] == ["message 2", "message 3"]
+
+    newest = ravi.get(f"/api/inbox/chats/{chat_id()}/messages", params={"limit": 2}).json()
+    assert [m["text"] for m in newest["items"]] == ["message 2", "message 3"]
+    assert newest["has_more"] is True
+    older = ravi.get(f"/api/inbox/chats/{chat_id()}/messages",
+                     params={"limit": 2, "before": newest["items"][0]["id"]}).json()
+    assert [m["text"] for m in older["items"]] == ["message 0", "message 1"]
+    assert older["has_more"] is False
+
+
+# --------------------------------------------------------------------------- #
+#  Things going wrong
+# --------------------------------------------------------------------------- #
+def test_when_whatsapp_disconnects_the_number_replies_stop_with_a_reason(env):
+    connect(env)
+    deliver(env, inbound())
+    env["pushed"].clear()
+    deliver(env, {
+        "object": "whatsapp_business_account",
+        "entry": [{"id": "2949482758682047", "time": 1739212624, "changes": [{
+            "field": "account_update",
+            "value": {
+                "event": "PARTNER_REMOVED",
+                "waba_info": {"waba_id": WABA, "owner_business_id": "2329417887457253"},
+                "disconnection_info": {"reason": "PRIMARY_INACTIVITY", "initiated_by": "SYSTEM"},
+            },
+        }]}],
+    })
+    number = as_user(env, "ravi").get("/api/inbox/numbers").json()["items"][0]
+    assert number["status"] == "disconnected"
+    assert number["disconnect_reason"] == "PRIMARY_INACTIVITY"
+    assert [item["type"] for item in env["pushed"]] == ["inbox_number"]
+
+    refused = as_user(env, "ravi").post(f"/api/inbox/chats/{chat_id()}/messages", json={"text": "Hello"})
+    assert refused.status_code == 409
+    assert refused.json()["detail"]["code"] == "number_disconnected"
+
+
+def test_an_event_that_fails_is_kept_and_finished_by_the_next_sweep(env):
+    connect(env)
+    real = events.handle
+    failures = {"left": 1}
+
+    def flaky(payload, received_ns=None):
+        if failures["left"]:
+            failures["left"] -= 1
+            raise RuntimeError("database blinked")
+        return real(payload, received_ns=received_ns)
+
+    with patch("app.inbox.events.handle", flaky):
+        assert deliver(env, inbound()).status_code == 200, "Meta is still told we have it"
+        assert env["db"][store.MESSAGES].count_documents({}) == 0
+        waiting = env["db"][store.EVENTS].find_one({})
+        assert waiting["state"] == "pending" and "database blinked" in waiting["error"]
+
+        env["db"][store.EVENTS].update_one({"_id": waiting["_id"]}, {"$set": {"due_at": store.now() - timedelta(seconds=1)}})
+        assert events.sweep()["events"] == 1
+    assert [m["text"] for m in thread(env)] == ["Hello, is the Dubai job still open?"]
+    assert env["db"][store.EVENTS].find_one({})["state"] == "done"
+
+
+def test_an_event_another_worker_is_already_on_is_left_alone(env):
+    connect(env)
+    event_id = events.store_event(json.dumps(inbound()))
+    assert events._claim(event_id) is not None
+    assert events.process_event(event_id) is False
+    assert env["db"][store.MESSAGES].count_documents({}) == 0
+
+
+def test_send_rules_live_in_one_place(env):
+    """`outbound.send_text` refuses on its own, whoever calls it."""
+    connect(env)
+    deliver(env, inbound(minutes_ago=24 * 60 + 1))
+    chat = env["db"][store.CHATS].find_one({"_id": chat_id()})
+    number = env["db"][store.NUMBERS].find_one({"_id": NUMBER})
+    with pytest.raises(outbound.SendRefused) as refused:
+        outbound.send_text(chat, number, env["people"]["ravi"].to_public(), "Hello")
+    assert refused.value.code == "window_closed"
+    assert inbox_api.VIEWS == ("all", "mine", "unassigned", "unread", "closed")

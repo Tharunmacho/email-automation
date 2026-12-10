@@ -278,6 +278,13 @@ async def _startup() -> None:
 
         asyncio.create_task(autopoll.run_forever())
 
+    # The WhatsApp inbox's catch-up loop: webhooks stored but not finished,
+    # files not yet fetched. Only where the inbox is configured at all.
+    if settings.whatsapp_app_secret and not _under_test():
+        from app.inbox import worker as inbox_worker
+
+        asyncio.create_task(inbox_worker.run_forever())
+
     try:
         from app.tasks.locks import INLINE_POLL_LOCK, get_redis
         client = get_redis()
@@ -860,6 +867,16 @@ def delete_candidate(
                 status_code=500,
                 detail=f"Candidate deleted, but related database cleanup failed: {err}",
             ) from err
+
+    # Their WhatsApp chats in the inbox go with them: the messages and the
+    # files they sent are theirs as much as the profile is. Best-effort, like
+    # the storage cleanup below: the candidate is already gone.
+    try:
+        from app.inbox import events as inbox_events
+
+        inbox_events.purge_chats({"candidate_id": candidate_id})
+    except Exception as err:  # noqa: BLE001
+        log.warning("Candidate %s deleted, but their inbox chats were not: %s", candidate_id, err)
 
     storage_key = rec.resume.storage_key if rec.resume else None
     storage_backend = rec.resume.storage_backend if rec.resume else None
@@ -6001,6 +6018,7 @@ from app.attendance.api import router as attendance_router
 from app.payroll import router as payroll_router
 from app.reimbursements import router as reimbursements_router
 from app.mobile_calls import router as mobile_calls_router
+from app.inbox.api import hooks as inbox_hooks, router as inbox_router
 
 app.include_router(attendance_router)
 # Candidate matching lives under /job-orders/{id}/matching/... and needs the
@@ -6013,6 +6031,9 @@ app.include_router(reimbursements_router)
 app.include_router(payroll_router)
 # Calls uploaded by the Call CRM Android app, and the staff views of them.
 app.include_router(mobile_calls_router)
+# The shared WhatsApp inbox, and the webhook Meta delivers its messages to.
+app.include_router(inbox_hooks)
+app.include_router(inbox_router)
 
 
 # Serve the static files from the Next.js export, when the build produced any.

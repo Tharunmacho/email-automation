@@ -17,6 +17,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 
 import { API_BASE, getToken } from "@/lib/api";
+import type { InboxChat, InboxMessage, InboxMessageStatus, InboxNumber } from "@/lib/inbox";
 import type { SlaAlert } from "@/types";
 
 export type RealtimeStatus = "connecting" | "live" | "offline";
@@ -67,12 +68,97 @@ export interface ConnectedEvent {
   channel: string;
 }
 
+/**
+ * The shared WhatsApp inbox. The server sends these only to the people who may
+ * read the number they are about: its owner, whoever it was shared with, and
+ * administrators.
+ */
+interface InboxEventBase {
+  channel: "inbox";
+  number_id: string;
+}
+
+/** A message arrived or changed. `live` is false for an edit, a deletion, or a file that finished downloading. */
+export interface InboxMessageEvent extends InboxEventBase {
+  type: "inbox_message";
+  chat_id: string;
+  message: InboxMessage;
+  chat: InboxChat | null;
+  live: boolean;
+}
+
+/** A sent message's ticks moved, or it failed. */
+export interface InboxStatusEvent extends InboxEventBase {
+  type: "inbox_status";
+  chat_id: string;
+  message_id: string;
+  status: InboxMessageStatus;
+  error: { code?: number; message?: string } | null;
+}
+
+/** Somebody read, assigned, closed or linked a chat. */
+export interface InboxChatEvent extends InboxEventBase {
+  type: "inbox_chat";
+  chat_id: string;
+  chat: InboxChat | null;
+}
+
+/** A number connected, disconnected, or changed hands. */
+export interface InboxNumberEvent extends InboxEventBase {
+  type: "inbox_number";
+  number: InboxNumber;
+}
+
+/** A batch of the chats already on a phone was imported. */
+export interface InboxHistoryEvent extends InboxEventBase {
+  type: "inbox_history";
+  number: InboxNumber;
+  chats: number;
+}
+
+export type InboxEvent =
+  | InboxMessageEvent
+  | InboxStatusEvent
+  | InboxChatEvent
+  | InboxNumberEvent
+  | InboxHistoryEvent;
+
 export type RealtimeEvent =
   | CandidateAssignedEvent
   | CandidateIngestedEvent
   | SlaAlertEvent
   | ConnectedEvent
+  | InboxEvent
   | { type: "pong" };
+
+/**
+ * Screens that want the events too.
+ *
+ * There is one socket, opened by the shell (`useRealtime` in `page.tsx`). A
+ * screen that needs what arrives on it listens here instead of opening a
+ * second one, which would double every notification the server sends.
+ *
+ * A `connected` event arrives each time the socket opens, the first time and
+ * after every drop, so it doubles as "you may have missed something: catch up".
+ */
+const listeners = new Set<(event: RealtimeEvent) => void>();
+
+export function subscribeRealtime(listener: (event: RealtimeEvent) => void): () => void {
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function notifyListeners(event: RealtimeEvent): void {
+  for (const listener of [...listeners]) {
+    try {
+      listener(event);
+    } catch {
+      // One screen failing to handle an event must not cost the others theirs.
+    }
+  }
+}
 
 /** Backoff between reconnection attempts, in milliseconds. */
 const RECONNECT_MIN_MS = 1000;
@@ -181,6 +267,7 @@ export function useRealtime(
         }
         if (event.type === "pong") return;
         handlerRef.current(event);
+        notifyListeners(event);
       };
 
       socket.onerror = () => {
