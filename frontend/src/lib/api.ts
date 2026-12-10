@@ -204,6 +204,28 @@ export class UnauthorizedError extends Error {
   }
 }
 
+/**
+ * A refusal the API explained.
+ *
+ * Still an `Error` whose message is the sentence to show, so every existing
+ * `catch` keeps working. `code` is for the few callers that act on *which*
+ * refusal it was (the inbox offers "send anyway" on `someone_replied`), and
+ * `data` is whatever else the API sent alongside the message.
+ */
+export class ApiError extends Error {
+  status: number;
+  code?: string;
+  data?: Record<string, unknown>;
+
+  constructor(message: string, status: number, code?: string, data?: Record<string, unknown>) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.code = code;
+    this.data = data;
+  }
+}
+
 export async function login(
   email: string,
   password: string,
@@ -246,7 +268,7 @@ export function logout(): void {
   setToken(null);
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getToken();
   const headers = new Headers(init?.headers);
   if (token) headers.set("Authorization", `Bearer ${token}`);
@@ -260,6 +282,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   }
   if (!response.ok) {
     let detail = `${response.status} ${response.statusText}`;
+    let code: string | undefined;
+    let data: Record<string, unknown> | undefined;
     try {
       const body = await response.json();
       if (Array.isArray(body?.detail)) {
@@ -277,11 +301,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
         detail = typeof body.detail === "object" && body.detail !== null && "message" in body.detail
           ? String(body.detail.message)
           : String(body.detail);
+        if (typeof body.detail === "object" && body.detail !== null) {
+          data = body.detail as Record<string, unknown>;
+          if (typeof data.code === "string") code = data.code;
+        }
       }
     } catch {
       // Non-JSON error body — keep the status line.
     }
-    throw new Error(detail);
+    throw new ApiError(detail, response.status, code, data);
   }
   return (await response.json()) as T;
 }

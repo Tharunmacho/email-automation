@@ -475,6 +475,7 @@ def ensure_indexes() -> None:
     from app.payroll import ensure_payroll_indexes
     from app.reimbursements import ensure_reimbursement_indexes
     from app.mobile_calls import ensure_mobile_call_indexes
+    from app.inbox.store import ensure_inbox_indexes
 
     ensure_ledger_indexes()
     ensure_user_indexes()
@@ -483,6 +484,9 @@ def ensure_indexes() -> None:
     ensure_payroll_indexes()
     ensure_reimbursement_indexes()
     ensure_mobile_call_indexes()
+    # The WhatsApp inbox. The unique index on a message's WhatsApp id is the
+    # one that matters: it is what makes a webhook Meta sent twice harmless.
+    ensure_inbox_indexes()
     ensure_notification_indexes()
     ensure_candidate_deletion_indexes()
     # Manpower requirements the bot collects from agents. The unique index on

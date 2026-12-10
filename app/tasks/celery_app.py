@@ -51,11 +51,11 @@ celery_app = Celery(
     "resume_ingest",
     broker=settings.celery_broker_url,
     backend=settings.celery_result_backend,
-    include=["app.tasks.jobs", "app.tasks.reconciler", "app.tasks.sla_checker"],
+    include=["app.tasks.jobs", "app.tasks.reconciler", "app.tasks.sla_checker", "app.inbox.tasks"],
 )
 
 celery_app.conf.update(
-    imports=["app.tasks.jobs", "app.tasks.reconciler", "app.tasks.sla_checker"],
+    imports=["app.tasks.jobs", "app.tasks.reconciler", "app.tasks.sla_checker", "app.inbox.tasks"],
     task_serializer="json",
     result_serializer="json",
     accept_content=["json"],
@@ -107,6 +107,13 @@ celery_app.conf.update(
         "scan-sla-breaches": {
             "task": "app.tasks.sla_checker.scan_sla_breaches",
             "schedule": float(settings.sla_scan_interval_seconds),
+        },
+        # The WhatsApp inbox's catch-up: webhooks stored but never finished,
+        # and files Meta would not hand over the first time. An event is
+        # claimed before it is touched, so a tick landing on a busy one skips it.
+        "sweep-whatsapp-inbox": {
+            "task": "app.inbox.tasks.sweep_inbox",
+            "schedule": 60.0,
         },
     },
 )

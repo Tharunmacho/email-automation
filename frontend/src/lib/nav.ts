@@ -22,6 +22,7 @@ import {
   CalendarCheck2,
   Banknote,
   LayoutDashboard,
+  MessagesSquare,
   Route,
   FilePlus2,
   Headset,
@@ -40,6 +41,7 @@ export const NAV_IDS = [
   "candidate-entry",
   "assigned-candidates",
   "tasks",
+  "inbox",
   "attendance",
   "payroll",
   "staff",
@@ -126,6 +128,16 @@ export const NAV_GROUPS: NavGroup[] = [
       // The candidates waiting for a call back. Its id stays "tasks", the page
       // permission it has always been granted under, so nobody loses it.
       { id: "tasks", label: "Callbacks", icon: PhoneCall, roles: ["admin", "manager", "finance_manager", "staff"] },
+    ],
+  },
+  {
+    // The WhatsApp chats of the numbers connected to the CRM: staff members'
+    // own phones, and any shared line. Everyone reaches the page; what it
+    // shows is decided per number by the API, so an account that was given no
+    // number opens an empty inbox rather than somebody else's chats.
+    label: "Messages",
+    items: [
+      { id: "inbox", label: "Inbox", icon: MessagesSquare, roles: ["admin", "manager", "finance_manager", "staff"] },
     ],
   },
   {
@@ -291,6 +303,11 @@ export const NAV_META: Record<NavId, { eyebrow: string; title: string; subtitle:
     eyebrow: "Support",
     title: "Settings",
     subtitle: "Account details and configured communication channels.",
+  },
+  inbox: {
+    eyebrow: "Messages",
+    title: "Inbox",
+    subtitle: "WhatsApp chats from the numbers connected to the CRM.",
   },
   tasks: {
     eyebrow: "Candidates",

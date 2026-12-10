@@ -50,6 +50,7 @@ PAGES = (
     "candidates",
     "candidate-entry",
     "tasks",
+    "inbox",
     "attendance",
     "payroll",
     "staff",
@@ -99,8 +100,11 @@ ROLE_DEFAULT_PAGES = {
     # can reach its own queue can reach the follow-ups that queue produced.
     # "mapping-candidates" is on the floor for the same reason: it is the job
     # order steps of their own allocated candidates, and nobody else's.
+    # "inbox" is on the floor too, and for the same reason it is safe there:
+    # the page shows the chats of the WhatsApp numbers an account owns or was
+    # given (`app.inbox.store.can_use`), so with no number it shows nothing.
     STAFF_ROLE: {
-        "candidates", "candidate-entry", "tasks", "mapping-candidates",
+        "candidates", "candidate-entry", "tasks", "inbox", "mapping-candidates",
         "attendance", "payroll", "settings",
     },
 }

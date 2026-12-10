@@ -41,6 +41,12 @@ uvicorn[standard]==0.34.0
 python-multipart>=0.0.9
 # Draws the "Link phone" QR (POST /api/mobile/pairing). Pure Python, no image libraries.
 segno>=1.6
+# The WhatsApp inbox (app/inbox): httpx makes its Graph API calls, and
+# cryptography (Fernet) keeps each number's Meta token encrypted in MongoDB.
+# Both were already installed as dependencies of other packages; they are
+# named here because the inbox imports them directly.
+httpx>=0.27
+cryptography>=42
 
 # ---- Background jobs (extension seam) ----
 celery>=5.4

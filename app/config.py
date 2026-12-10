@@ -399,6 +399,43 @@ class Settings(BaseSettings):
     # WABA, or every new order would be claimed and refused by the bot.
     agent_job_order_whatsapp: bool = False
 
+    # ---- Shared WhatsApp inbox (`app/inbox`) ----
+    # The inbox talks to Meta itself rather than through the bot above: it
+    # stores every message of the numbers connected to it, so it has to be the
+    # one that receives them. It can use a Meta app of its own or share the
+    # bot's; see WHATSAPP_WEBHOOK_OVERRIDE_URL below for the shared case.
+    #
+    # The app secret does two jobs. It is the key Meta signs each webhook with
+    # (`X-Hub-Signature-256`), and it is what turns the one-time code Embedded
+    # Signup hands the browser into a token for that number. Empty is a closed
+    # door: the webhook answers 503 and nothing unsigned is ever stored.
+    whatsapp_app_id: str = ""
+    whatsapp_app_secret: str = ""
+    # The word typed into the Meta dashboard beside the callback URL
+    # (`<PUBLIC_API_URL>/webhooks/whatsapp`). Meta sends it back once, to prove
+    # the URL is ours.
+    whatsapp_webhook_verify_token: str = ""
+    # Set this when the Meta app is shared with the WhatsApp bot. A Meta app
+    # has one callback URL and the bot owns it, so the inbox must not ask for
+    # it. With this set (the public address of this API's webhook, for example
+    # `https://<api host>/webhooks/whatsapp`), every number connected to the
+    # inbox gets its own callback override instead: that number's messages come
+    # here and every other number on the app, the bot's included, is untouched.
+    # Leave empty when the inbox has a Meta app to itself.
+    whatsapp_webhook_override_url: str = ""
+    # The Facebook Login for Business configuration that launches Embedded
+    # Signup. Without it a number can still be connected by pasting its ids and
+    # a token, which is enough for a number in this app's own business.
+    whatsapp_embedded_signup_config_id: str = ""
+    whatsapp_graph_version: str = "v27.0"
+    whatsapp_graph_timeout_seconds: float = 20.0
+    # Encrypts each number's Meta token at rest. Empty derives the key from
+    # AUTH_SECRET, so a copy of the database alone never yields a token; set it
+    # to rotate AUTH_SECRET without having to reconnect every number.
+    whatsapp_token_key: str = ""
+    # A photo, document or voice note above this is listed but not stored.
+    inbox_media_max_bytes: int = 32 * 1024 * 1024
+
     # ---- Public website: Current Jobs ----
     # adiragroups.com reads open job orders from `GET /public/jobs`
     # (`app/website_jobs.py`).
