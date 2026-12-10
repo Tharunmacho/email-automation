@@ -22,7 +22,7 @@ COPY . .
 # PlaceDesk's own API; override it when building for another environment. It
 # must never name the Adira backend: this branch inherited that default once,
 # and the PlaceDesk site signed people into Adira's live CRM.
-ARG NEXT_PUBLIC_API_BASE=https://api.recursai.in
+ARG NEXT_PUBLIC_API_BASE=https://api.placedesk.in
 ENV NEXT_PUBLIC_API_BASE=${NEXT_PUBLIC_API_BASE}
 
 # An empty value intentionally selects same-origin requests. Any non-empty

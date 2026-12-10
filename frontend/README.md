@@ -21,7 +21,7 @@ Open [http://localhost:3000](http://localhost:3000) with your browser to see the
 Build and run the production frontend from this directory:
 
 ```bash
-docker build --build-arg NEXT_PUBLIC_API_BASE=https://api.recursai.in -t placedesk-frontend .
+docker build --build-arg NEXT_PUBLIC_API_BASE=https://api.placedesk.in -t placedesk-frontend .
 docker run --rm -p 3000:3000 placedesk-frontend
 ```
 
