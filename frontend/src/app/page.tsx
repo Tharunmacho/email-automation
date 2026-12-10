@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
 import { AlertTriangle } from "lucide-react";
 
@@ -25,6 +26,7 @@ import StaffDashboard from "@/screens/StaffDashboard";
 import AttendanceScreen from "@/screens/AttendanceScreen";
 import PayrollScreen from "@/screens/PayrollScreen";
 import RecruitmentPanel from "@/components/RecruitmentPanel";
+import { getInboxUnread } from "@/lib/inbox";
 import CandidateDocuments from "@/components/CandidateDocuments";
 import Toast, { type ToastState, type ToastType } from "@/components/Toast";
 import { useModalFocus } from "@/components/ui/useModalFocus";
@@ -111,6 +113,10 @@ interface CandidateExtractionState {
  * actually changes the data — a sync, a save, a verify, a delete — refreshes
  * the list itself, so this only has to catch what another user did.
  */
+// Loaded when the Inbox is opened: it is three panes and a dialog that most
+// sessions never visit, and none of it can render on the server.
+const InboxScreen = dynamic(() => import("@/screens/InboxScreen"), { ssr: false });
+
 const BACKGROUND_REFRESH_MS = 45000;
 
 const CANDIDATE_SCREEN_META: Record<
@@ -213,6 +219,7 @@ export default function Home() {
   );
   const canReadCandidates = reachableTabs?.has("candidates") ?? false;
   const canReadTasks = reachableTabs?.has("tasks") ?? false;
+  const canReadInbox = reachableTabs?.has("inbox") ?? false;
 
   /**
    * Callbacks owed right now, for the rail's alert.
@@ -250,6 +257,44 @@ export default function Home() {
       window.clearInterval(timer);
     };
   }, [canReadTasks, taskNonce]);
+
+  /**
+   * WhatsApp chats waiting on this account, for the rail's other alert: unread,
+   * still open, and theirs or nobody's. Read again whenever the inbox says
+   * something changed, a moment later so a burst of messages is one request.
+   */
+  const [inboxWaiting, setInboxWaiting] = useState(0);
+  const [inboxNonce, setInboxNonce] = useState(0);
+  const inboxTimer = useRef<number | null>(null);
+  const refreshInboxSoon = useCallback(() => {
+    if (inboxTimer.current) return;
+    inboxTimer.current = window.setTimeout(() => {
+      inboxTimer.current = null;
+      setInboxNonce((nonce) => nonce + 1);
+    }, 1200);
+  }, []);
+
+  useEffect(
+    () => () => {
+      if (inboxTimer.current) window.clearTimeout(inboxTimer.current);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!canReadInbox) return;
+    let cancelled = false;
+    getInboxUnread()
+      .then((response) => {
+        if (!cancelled) setInboxWaiting(response.chats);
+      })
+      .catch(() => {
+        // As with the task count: the badge stays as it was.
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [canReadInbox, inboxNonce]);
 
   // The path is the page state. Native history updates keep this large client
   // workspace mounted, while Back/Forward changes `pathname` and therefore the
@@ -581,11 +626,37 @@ export default function Home() {
           setRealtimeNonce((n) => n + 1);
           break;
         }
+        // WhatsApp. The Inbox screen keeps itself current from this same
+        // socket; all the shell does is keep the rail's count honest, and say
+        // so when a chat this person is handling gets a message while they are
+        // on another page.
+        case "inbox_message": {
+          refreshInboxSoon();
+          if (
+            event.live &&
+            event.message.direction === "in" &&
+            currentTab !== "inbox" &&
+            event.chat &&
+            event.chat.assigned_to === user?.id
+          ) {
+            showToast(`New WhatsApp message from ${event.chat.name}`, "info");
+          }
+          break;
+        }
+        case "inbox_chat":
+        case "inbox_number":
+        case "inbox_history":
+          refreshInboxSoon();
+          break;
+        // The socket came back: whatever it missed is not coming again.
+        case "connected":
+          if (canReadInbox) refreshInboxSoon();
+          break;
         default:
           break;
       }
     },
-    [canReadCandidates, refreshCandidates, showToast],
+    [canReadCandidates, canReadInbox, currentTab, refreshCandidates, refreshInboxSoon, showToast, user?.id],
   );
 
   const { status: realtimeStatus } = useRealtime(Boolean(user), handleRealtime);
@@ -1220,7 +1291,7 @@ export default function Home() {
   // controls.
   const ownsItsHeader =
     !screen &&
-    ["overview", "candidates", "assigned-candidates", "candidate-entry", "attendance", "payroll", "staff", "users", "data-management", "mapping-candidates"].includes(
+    ["overview", "candidates", "assigned-candidates", "candidate-entry", "attendance", "payroll", "staff", "users", "data-management", "mapping-candidates", "inbox"].includes(
       currentTab,
     );
 
@@ -1285,7 +1356,7 @@ export default function Home() {
             collapsed={railCollapsed}
             mobileOpen={mobileOpen}
             user={user}
-            alerts={{ tasks: canReadTasks ? taskAlerts : 0 }}
+            alerts={{ tasks: canReadTasks ? taskAlerts : 0, inbox: canReadInbox ? inboxWaiting : 0 }}
             onNavigate={handleNavigate}
             onToggleCollapse={() => setRailCollapsed((open) => !open)}
             onCloseMobile={() => setMobileOpen(false)}
@@ -1522,6 +1593,15 @@ export default function Home() {
                 )}
 
                 {currentTab === "payroll" && <PayrollScreen user={user} onToast={showToast} />}
+
+                {currentTab === "inbox" && (
+                  <InboxScreen
+                    user={user}
+                    candidates={canReadCandidates ? candidates : []}
+                    onOpenCandidate={canReadCandidates ? handleOpenCandidateById : undefined}
+                    onToast={showToast}
+                  />
+                )}
 
                 {currentTab === "settings" && (
                   <SettingsScreen user={user} onSignOut={handleSignOut} />

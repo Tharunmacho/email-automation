@@ -39,6 +39,12 @@ uvicorn[standard]==0.34.0
 # Multipart bodies: POST /candidates/{id}/resume takes the résumé as an upload.
 # FastAPI raises at import time without it, so it is a hard dependency now.
 python-multipart>=0.0.9
+# The WhatsApp inbox (app/inbox): httpx makes its Graph API calls, and
+# cryptography (Fernet) keeps each number's Meta token encrypted in MongoDB.
+# Both were already installed as dependencies of other packages; they are
+# named here because the inbox imports them directly.
+httpx>=0.27
+cryptography>=42
 
 # ---- Background jobs (extension seam) ----
 celery>=5.4
