@@ -165,15 +165,44 @@ interface CandidateProfileScreenProps {
    * `recruitment`: who may upload is decided there, from the session.
    */
   documents?: ReactNode;
+  /**
+   * The "Call back" section (`CandidateCallback`): schedule, reschedule or close
+   * a call back, and the calls logged with this candidate's number. Built by
+   * the page, which knows who may change it.
+   */
+  callbackPanel?: ReactNode;
 }
 
 const STATUS_CHOICES: { value: EvaluationStatus; label: string }[] = [
   { value: "shortlisted", label: "Shortlisted" },
   { value: "interviewing", label: "Interviewing" },
   { value: "rejected", label: "Rejected" },
-  // Rang, no answer. A call icon in the top bar reminds the owner 24 hours on.
-  { value: "callback", label: "Callback" },
 ];
+
+/**
+ * Verdicts that are recorded but not offered as a button. "callback" is what the
+ * phone records for a call nobody picked up; scheduling a call back from the
+ * CRM is its own section of the profile now, not a verdict.
+ */
+const OTHER_VERDICT_LABELS: Record<string, string> = {
+  callback: "No answer, call back",
+};
+
+/** "follow_up_needed" → "Follow up needed", for codes with no label of their own. */
+function sentenceCase(code: string): string {
+  const words = code.replace(/[_-]+/g, " ").trim().toLowerCase();
+  return words ? words.charAt(0).toUpperCase() + words.slice(1) : "";
+}
+
+/** A stored verdict status as the reviewer chose it, not as the database spells it. */
+function verdictLabel(status?: string | null): string {
+  if (!status || status === "pending") return "Pending";
+  return (
+    STATUS_CHOICES.find((choice) => choice.value === status)?.label
+    ?? OTHER_VERDICT_LABELS[status]
+    ?? sentenceCase(status)
+  );
+}
 
 /**
  * One label/value pair, or nothing when the value is blank.
@@ -416,6 +445,7 @@ export default function CandidateProfileScreen({
   evaluation,
   recruitment,
   documents,
+  callbackPanel,
 }: CandidateProfileScreenProps) {
 
   /**
@@ -459,7 +489,7 @@ export default function CandidateProfileScreen({
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [score, setScore] = useState(candidate.evaluation_score ?? 0);
   const [status, setStatus] = useState<EvaluationStatus>(
-    candidate.evaluation_status && candidate.evaluation_status !== "pending"
+    candidate.evaluation_status && STATUS_CHOICES.some((choice) => choice.value === candidate.evaluation_status)
       ? candidate.evaluation_status
       : "shortlisted",
   );
@@ -645,6 +675,7 @@ export default function CandidateProfileScreen({
 
   /** Only sections that actually carry something are offered or drawn. */
   const sections = [
+    { id: "callback", label: "Call back", present: Boolean(callbackPanel) },
     { id: "details", label: "Details", present: true },
     { id: "documents", label: "CV & attachments", present: Boolean(documents) },
     { id: "job", label: "Job & preferences", present: hasJobDetails },
@@ -898,6 +929,7 @@ export default function CandidateProfileScreen({
           verdict at the bottom, directly after the evidence. */}
       <div className={reviewing ? "cprof-review" : "cprof-review is-plain"}>
         <div className="cprof-sections">
+        {callbackPanel && <div id={sectionId("callback")}>{callbackPanel}</div>}
         {recruitment}
         <section className="cprof-card" id={sectionId("details")}>
           <h3 className="cprof-card-title">Candidate details</h3>
@@ -1144,11 +1176,7 @@ export default function CandidateProfileScreen({
             <div className="cprof-facts">
               <Fact
                 label="Verdict Status"
-                value={
-                  candidate.evaluation_status
-                    ? candidate.evaluation_status.replace("_", " ").toUpperCase()
-                    : "Pending"
-                }
+                value={verdictLabel(candidate.evaluation_status)}
               />
               {candidate.evaluation_score ? (
                 <>
@@ -1462,16 +1490,15 @@ export default function CandidateProfileScreen({
                     onClick={() => setStatus(choice.value)}
                     disabled={!hasRemarks || evaluation.saving}
                   >
-                    {choice.value === "callback" && <Phone size={13} aria-hidden="true" />}
                     {choice.label}
                   </button>
                 ))}
               </div>
 
-              {status === "callback" && (
+              {candidate.evaluation_status === "callback" && (
                 <p className="eval-callback-hint">
-                  <Phone size={13} aria-hidden="true" /> The candidate did not pick up. You will be
-                  reminded from the call icon in the top bar to ring them again in 24 hours.
+                  <Phone size={13} aria-hidden="true" /> Last call went unanswered. The call back is in
+                  the <button type="button" className="eval-callback-link" onClick={() => jumpTo("callback")}>Call back</button> section.
                 </p>
               )}
 
@@ -1607,7 +1634,7 @@ export default function CandidateProfileScreen({
                       <li key={`${entry.at}-${index}`} className={`eval-log-row is-${entry.action}`}>
                         <div className="eval-log-head">
                           <strong>{entry.by_user_name || "Unknown user"}</strong>
-                          {entry.by_role && <span className="eval-log-role">{entry.by_role}</span>}
+                          {entry.by_role && <span className="eval-log-role">{sentenceCase(entry.by_role)}</span>}
                           <span className="eval-log-action">
                             {entry.action === "completed"
                               ? "completed the review"
@@ -1624,7 +1651,7 @@ export default function CandidateProfileScreen({
                             {entry.status && (
                               <span className={`eval-log-status is-${entry.status}`}>
                                 {entry.status === "callback" && <Phone size={11} aria-hidden="true" />}
-                                {entry.status.replace(/_/g, " ")}
+                                {verdictLabel(entry.status)}
                               </span>
                             )}
                             {entry.score ? (

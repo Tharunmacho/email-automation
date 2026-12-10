@@ -114,7 +114,8 @@ def test_login_returns_token_and_stores_only_its_hash(env):
     assert response.status_code == 200
     body = response.json()
     assert body["device_id"] == "dev-1"
-    assert set(body["user"]) == {"id", "name", "email", "role", "branch", "staff_code"}
+    # `phone` lets the app pick the work SIM itself; nothing else of the account leaves.
+    assert set(body["user"]) == {"id", "name", "email", "role", "branch", "staff_code", "phone"}
     assert body["user"]["name"] == "Ravi" and body["user"]["branch"] == "Mount Road"
 
     device = env["db"][mobile.DEVICES].find_one({"device_id": "dev-1"})

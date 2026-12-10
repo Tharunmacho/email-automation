@@ -21771,6 +21771,13 @@ a.payroll-expand-btn { text-decoration: none; }
   color: var(--text-muted);
 }
 
+/* "Fri, Dec 11, 10:00 AM · set by Divya Shankar" wraps rather than pushing the
+   table wider than its panel. */
+.tasks-page .ds-table td .tasks-sub {
+  max-width: 24ch;
+  white-space: normal;
+}
+
 /* The reviewer's own words, capped at two lines: it is the reason the task
    exists, and an essay in one cell pushes the whole table off the fold. */
 .tasks-remark {
@@ -21779,6 +21786,9 @@ a.payroll-expand-btn { text-decoration: none; }
   line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  /* A floor as well as a ceiling: the table's other columns do not wrap, and
+     without one the note was squeezed to a word and an ellipsis. */
+  min-width: 16ch;
   max-width: 34ch;
   font-size: 0.81rem;
   color: var(--text-muted);
@@ -22304,6 +22314,486 @@ a.payroll-expand-btn { text-decoration: none; }
   }
 
   .sh-assign-footer {
+    flex-wrap: wrap;
+  }
+}
+
+/* ======================================================================
+   Phone app (PlaceDesk Calls): Link your phone, the confirm dialog it
+   uses, Settings > linked phones, and the candidate's Call back section.
+   ====================================================================== */
+
+/* ---- Link your phone ----
+   The top-bar prompt shown until the signed-in person links PlaceDesk Calls,
+   and the QR it opens (shared with Settings → Link phone). */
+.topbar-link-phone {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  height: 36px;
+  padding: 0 0.8rem;
+  border: 1px solid rgba(var(--primary-rgb), 0.35);
+  border-radius: var(--radius-md);
+  background: var(--primary-glow);
+  color: var(--primary);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 650;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease;
+}
+
+.topbar-link-phone:hover {
+  border-color: var(--primary);
+  background: var(--tint-2);
+}
+
+.phone-pairing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1.5rem;
+  padding: 0.5rem 0 0.25rem;
+}
+
+.phone-pairing-code {
+  padding: 8px;
+  border-radius: 12px;
+  background: #fff;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.08);
+}
+
+.phone-pairing-timer,
+.phone-pairing-linked {
+  margin: 0 0 0.5rem;
+  color: var(--text-main);
+  font-weight: 600;
+}
+
+.phone-pairing-note {
+  margin: 0 0 0.5rem;
+}
+
+.phone-pairing-error {
+  margin: 0 0 0.5rem;
+  color: var(--danger, #b42318);
+}
+
+.link-phone-dialog .modal-body {
+  gap: 0.75rem;
+}
+
+@media (max-width: 760px) {
+  .topbar-link-phone { width: 36px; padding: 0; justify-content: center; }
+  .topbar-link-phone span { display: none; }
+}
+
+/* The product confirm dialog (components/ui/ConfirmDialog.tsx). */
+.ui-confirm-overlay { z-index: 4000; }
+.ui-confirm .modal-header { border-bottom: 0; }
+.ui-confirm .modal-subtitle { margin-top: .35rem; line-height: 1.5; }
+.modal-submit-btn.is-danger { border-color: var(--danger, #c0392b); background: var(--danger, #c0392b); color: #fff; }
+.modal-submit-btn.is-danger:hover { filter: brightness(.94); }
+
+/* Settings: the signed-in user's linked phones. */
+.settings-phone-list { flex-direction: column; align-items: stretch; gap: 8px; }
+.settings-phone-row { display: flex; align-items: center; gap: 12px; }
+.settings-phone-row > span { flex: 1; min-width: 0; }
+.settings-phone-error { display: flex; flex-wrap: wrap; align-items: center; gap: .6rem; color: var(--error-ink); }
+
+/* A ghost button whose action is destructive: red at rest, not only on hover. */
+.ds-ghost-btn.is-danger.is-quiet-danger { color: var(--error-ink); }
+
+.eval-callback-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-weight: 700;
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+/* ── Call back: its own section of the profile (CandidateCallback.tsx) ─── */
+.cb-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+  scroll-margin-top: calc(var(--app-header-h) + 12px);
+}
+
+.cb-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
+}
+
+.cb-head .cprof-card-title {
+  margin-bottom: 0.35rem;
+}
+
+.cb-sub {
+  margin: 0;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.cb-loading {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  font-size: 0.82rem;
+  color: var(--text-muted);
+}
+
+.cb-task {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.8rem;
+  padding: 0.85rem 0.95rem;
+  border: 1px solid var(--border-main);
+  border-left: 3px solid var(--primary);
+  border-radius: var(--radius-md);
+  background: var(--tint-1);
+}
+
+.cb-task.is-due {
+  border-left-color: var(--warning);
+}
+
+.cb-task.is-overdue {
+  border-left-color: var(--error);
+}
+
+.cb-task-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: rgba(var(--primary-rgb), 0.1);
+  color: var(--primary);
+}
+
+.cb-task.is-due .cb-task-icon {
+  background: var(--warning-fill);
+  color: var(--warning-ink);
+}
+
+.cb-task.is-overdue .cb-task-icon {
+  background: var(--error-fill);
+  color: var(--error-ink);
+}
+
+.cb-task-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+}
+
+.cb-task-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.55rem;
+  font-size: 0.95rem;
+  color: var(--text-main);
+}
+
+.cb-task-text small,
+.cb-call-text small {
+  font-size: 0.76rem;
+  color: var(--text-light);
+}
+
+.cb-task-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  flex: none;
+}
+
+.cb-note {
+  margin: 0.3rem 0 0;
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--text-main);
+  white-space: pre-wrap;
+}
+
+.cb-empty {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  width: 100%;
+  padding: 0.85rem 0.95rem;
+  border: 1px dashed var(--border-hover);
+  border-radius: var(--radius-md);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.cb-empty:hover,
+.cb-empty:focus-visible {
+  border-color: var(--primary);
+  background: rgba(var(--primary-rgb), 0.04);
+}
+
+.cb-empty svg {
+  flex: none;
+  color: var(--primary);
+}
+
+.cb-empty span {
+  display: flex;
+  flex-direction: column;
+  gap: 0.1rem;
+}
+
+.cb-empty strong {
+  font-size: 0.88rem;
+  color: var(--text-main);
+}
+
+.cb-empty small {
+  font-size: 0.76rem;
+}
+
+.cb-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  padding: 0.9rem 0.95rem;
+  border: 1px solid var(--border-main);
+  border-radius: var(--radius-md);
+  background: var(--tint-1);
+}
+
+.cb-label {
+  font-size: 0.78rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.cb-label span {
+  margin-left: 0.3rem;
+  font-weight: 500;
+  color: var(--text-light);
+}
+
+.cb-picks {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+
+.cb-pick {
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--border-main);
+  border-radius: 999px;
+  background: var(--bg-card);
+  font: inherit;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.cb-pick:hover {
+  color: var(--text-main);
+  border-color: var(--border-hover);
+}
+
+.cb-pick.is-on {
+  border-color: var(--primary);
+  background: var(--primary);
+  color: #fff;
+}
+
+.cb-input {
+  width: 100%;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--border-main);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  font: inherit;
+  font-size: 0.84rem;
+  color: var(--text-main);
+}
+
+.cb-input:focus {
+  outline: none;
+  border-color: var(--primary);
+  box-shadow: var(--shadow-glow);
+}
+
+.cb-form-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.cb-hint {
+  margin: 0;
+  font-size: 0.78rem;
+  line-height: 1.45;
+  color: var(--text-light);
+}
+
+.cb-calls {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding-top: 0.3rem;
+}
+
+.cb-calls-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin: 0;
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text-main);
+}
+
+.cb-calls-title span {
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--text-light);
+}
+
+.cb-call-list {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.cb-call {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.65rem;
+  padding: 0.6rem 0;
+  border-top: 1px solid var(--border-main);
+}
+
+.cb-call:first-child {
+  border-top: 0;
+}
+
+.cb-call-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--tint-2);
+  color: var(--text-muted);
+}
+
+.cb-call.is-picked .cb-call-icon {
+  background: rgba(var(--primary-rgb), 0.1);
+  color: var(--primary);
+}
+
+.cb-call-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 0.1rem;
+  min-width: 0;
+}
+
+.cb-call-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.84rem;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.cb-call-line strong {
+  color: var(--text-main);
+}
+
+.cb-call-dir {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.cb-call-outcome {
+  padding: 0.05rem 0.45rem;
+  border-radius: 999px;
+  background: var(--tint-2);
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.cb-audio {
+  width: 100%;
+  max-width: 320px;
+  height: 34px;
+  margin-top: 0.35rem;
+}
+
+.cb-more {
+  align-self: flex-start;
+}
+
+.cb-history summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.cb-history ol {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  margin: 0.6rem 0 0;
+  padding: 0 0 0 0.9rem;
+  border-left: 2px solid var(--border-main);
+  list-style: none;
+  font-size: 0.8rem;
+  color: var(--text-muted);
+}
+
+.cb-history strong {
+  color: var(--text-main);
+}
+
+@media (max-width: 640px) {
+  .cb-head,
+  .cb-task {
+    flex-direction: column;
+  }
+
+  .cb-task-actions {
+    flex-direction: row;
     flex-wrap: wrap;
   }
 }

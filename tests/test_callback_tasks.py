@@ -35,15 +35,26 @@ class FakeCursor:
         return iter(self._rows)
 
 
+def _matches(row, query):
+    """Equality, `$or` and `$ne`: the only query shapes the tasks endpoint uses."""
+    for field, value in query.items():
+        if field == "$or":
+            if not any(_matches(row, branch) for branch in value):
+                return False
+        elif isinstance(value, dict) and "$ne" in value:
+            if row.get(field) == value["$ne"]:
+                return False
+        elif row.get(field) != value:
+            return False
+    return True
+
+
 class FakeCollection:
     def __init__(self, rows):
         self.rows = rows
 
     def find(self, query, _projection=None):
-        def matches(row):
-            return all(row.get(field) == value for field, value in query.items())
-
-        return FakeCursor([row for row in self.rows if matches(row)])
+        return FakeCursor([row for row in self.rows if _matches(row, query)])
 
 
 class FakeRepo:
@@ -181,3 +192,31 @@ def test_the_remark_that_explains_the_callback_is_carried_through(staff_client):
     # thresholds itself.
     assert overdue["due_at"] is not None
     assert overdue["overdue_at"] is not None
+
+
+def test_a_call_back_time_from_the_phone_sets_when_the_task_is_due(staff_client):
+    """A time the recruiter picked on their phone (`callback_at`) replaces the 24-hour rule.
+
+    It makes the candidate a task whatever the verdict, falls due at that time,
+    goes overdue a day later, and takes its place in the list by that time.
+    """
+    picked = utcnow() + timedelta(hours=3)
+    extra = {
+        **_row("c-picked", "Picked Time", 1, "staff-1", "Riya"),
+        "evaluation_status": "interviewing",
+        "callback_at": picked,
+    }
+    late = next(entry for entry in ROWS if entry["_id"] == "c-fresh")
+    ROWS.append(extra)
+    late["callback_at"] = utcnow() - timedelta(hours=25)
+    try:
+        body = staff_client.get("/tasks").json()
+    finally:
+        ROWS.remove(extra)
+        late.pop("callback_at")
+
+    items = {item["candidate_id"]: item for item in body["items"]}
+    assert items["c-picked"]["state"] == "scheduled"
+    assert items["c-picked"]["due_at"].startswith(picked.isoformat()[:16])
+    assert items["c-fresh"]["state"] == "overdue", "a day past the picked time, though marked only 2 hours ago"
+    assert [item["candidate_id"] for item in body["items"]] == ["c-overdue", "c-fresh", "c-due", "c-picked"]

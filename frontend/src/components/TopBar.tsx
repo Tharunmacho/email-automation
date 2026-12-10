@@ -4,6 +4,7 @@ import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } f
 import { createPortal } from "react-dom";
 import Image from "next/image";
 import { AlertTriangle, Camera, CheckCircle2, ChevronDown, LoaderCircle, LogOut, Mail, Menu, Move, ScanLine, Settings, X, ZoomIn } from "lucide-react";
+import LinkPhoneButton from "@/components/LinkPhoneButton";
 
 import BrandLogo from "@/components/BrandLogo";
 import CommandSearch from "@/components/CommandSearch";
@@ -238,6 +239,8 @@ export default function TopBar({
         {onNavigate && (user.pages ? user.pages.includes("sourcing") : user.role !== "staff") && (
           <button type="button" className="topbar-icon-btn topbar-mail" aria-label="Open sourcing hub" onClick={() => onNavigate("sourcing")}><Mail size={17} strokeWidth={1.5} /></button>
         )}
+        {/* Shown until the signed-in person links the phone app (PlaceDesk Calls). */}
+        <LinkPhoneButton userId={user.id} />
         <CallbackReminder
           nonce={realtimeNonce}
           onOpenCandidate={onOpenCandidate}

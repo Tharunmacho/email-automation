@@ -847,6 +847,9 @@ class Settings(BaseSettings):
     # The screen updates by itself: the live push is driven by what the
     # ingestion does, so candidates appear without a page reload.
     mail_autopoll_enabled: bool = True
+    # The host the phone app is told to use, after the "@" in the "Link phone"
+    # QR (app/mobile_pairing.py). Empty: the host the web CRM called the API on.
+    mobile_api_host: str = ""
     # Seconds between the end of one cycle and the start of the next.
     mail_poll_interval_seconds: int = 60
     # Simultaneous IMAP connections held open *per account*. Connections are

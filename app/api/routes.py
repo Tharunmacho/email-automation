@@ -283,7 +283,9 @@ async def _startup() -> None:
         client = get_redis()
         client.ping()
         client.delete(f"lock:{INLINE_POLL_LOCK}")
-        logger.info("Redis connected successfully (%s)", settings.redis_url)
+        # The URL carries the Redis password; log only where it points.
+        import re
+        logger.info("Redis connected successfully (%s)", re.sub(r"//[^@/]*@", "//***@", settings.redis_url))
     except Exception as err:
         logger.info("Redis status: local direct execution mode active (Redis lock fallback: %s)", err)
 
@@ -3218,6 +3220,7 @@ def reassign_candidate(
             evaluation_score=None,
             evaluated_at=None,
             evaluated_by=None,
+            callback_at=None,
             latest_assignment_remark=payload.reason.strip(),
             # A chosen owner — named or routed by this deliberate move — is not
             # for the balancer to undo.
@@ -3587,6 +3590,8 @@ def _outcome_updates(record, status: str, now: datetime, user: dict) -> dict:
     evaluation = OUTCOME_TO_EVALUATION_STATUS.get(status)
     if evaluation:
         updates["evaluation_status"] = evaluation
+        # A new verdict ends any call-back the recruiter's phone had scheduled.
+        updates["callback_at"] = None
     return updates
 
 
@@ -3599,7 +3604,7 @@ def _offer_updates(record, status: str, now: datetime, user: dict) -> dict:
     accepted = status == "accepted"
     updates: dict = {"offer_status": status, "placement_locked": accepted}
     if accepted:
-        updates.update(recruitment_status="offer_accepted", evaluation_status="hired")
+        updates.update(recruitment_status="offer_accepted", evaluation_status="hired", callback_at=None)
     elif status == "declined":
         closed = closed_by_pipeline_release(
             record.model_dump(), stage="offer", reason="offer_declined",
@@ -3858,6 +3863,9 @@ def evaluate_candidate(
         score=payload.score,
         notes=remarks,
         actor=user,
+        # A call back is its own section of the profile now; a verdict saved
+        # beside it must not cancel it.
+        keep_callback=True,
     )
     if not record:
         raise HTTPException(status_code=404, detail="Candidate not found")
@@ -3872,12 +3880,14 @@ CALLBACK_DELAY_HOURS = 24
 
 @app.get("/callbacks/due")
 def list_due_callbacks(user: dict = Depends(require_page("candidates"))) -> dict:
-    """Candidates marked "callback" more than 24 hours ago, for this user.
+    """Callbacks that have come due, for this user.
 
-    Staff see their own queue; admins see everyone's. Computed on read rather
-    than by the beat scheduler so the reminder works wherever the API runs.
-    Each callback raises one bell notification the first time it falls due; a
-    fresh "callback" verdict (another unanswered call) re-arms it.
+    A "callback" verdict is due 24 hours after it was recorded; a call-back
+    time picked on the recruiter's phone (`callback_at`) is due at that time,
+    whatever the verdict. Staff see their own queue; admins see everyone's.
+    Computed on read rather than by the beat scheduler so the reminder works
+    wherever the API runs. Each callback raises one bell notification the first
+    time it falls due; a fresh verdict (another unanswered call) re-arms it.
     """
     from datetime import timedelta
 
@@ -3886,8 +3896,14 @@ def list_due_callbacks(user: dict = Depends(require_page("candidates"))) -> dict
 
     now = utcnow()
     query: dict = {
-        "evaluation_status": "callback",
-        "evaluated_at": {"$lte": now - timedelta(hours=CALLBACK_DELAY_HOURS)},
+        "$or": [
+            {"callback_at": {"$lte": now}},
+            {
+                "evaluation_status": "callback",
+                "callback_at": None,
+                "evaluated_at": {"$lte": now - timedelta(hours=CALLBACK_DELAY_HOURS)},
+            },
+        ],
     }
     if user.get("role") == STAFF_ROLE:
         query["assigned_staff_id"] = user["id"]
@@ -3899,6 +3915,7 @@ def list_due_callbacks(user: dict = Depends(require_page("candidates"))) -> dict
         "profile.phone": 1,
         "evaluated_at": 1,
         "evaluation_notes": 1,
+        "callback_at": 1,
         "assigned_staff_id": 1,
         "assigned_staff_name": 1,
         "callback_notified_at": 1,
@@ -3909,12 +3926,10 @@ def list_due_callbacks(user: dict = Depends(require_page("candidates"))) -> dict
     for row in rows:
         profile = row.get("profile") or {}
         name = profile.get("full_name") or profile.get("email") or "Unnamed candidate"
-        evaluated_at = row.get("evaluated_at")
-        notified_at = row.get("callback_notified_at")
-        if evaluated_at is not None and evaluated_at.tzinfo is None:
-            evaluated_at = evaluated_at.replace(tzinfo=timezone.utc)
-        if notified_at is not None and notified_at.tzinfo is None:
-            notified_at = notified_at.replace(tzinfo=timezone.utc)
+        evaluated_at = _aware_utc(row.get("evaluated_at"))
+        notified_at = _aware_utc(row.get("callback_notified_at"))
+        callback_at = _aware_utc(row.get("callback_at"))
+        due_at, _overdue_at = callback_due_window(evaluated_at, callback_at)
 
         owner = row.get("assigned_staff_id")
         if owner and (notified_at is None or (evaluated_at and notified_at < evaluated_at)):
@@ -3929,7 +3944,11 @@ def list_due_callbacks(user: dict = Depends(require_page("candidates"))) -> dict
                         owner,
                         type=CALLBACK_DUE,
                         title="Call the candidate again",
-                        message=f"{name} did not pick up 24 hours ago. Time to call again.",
+                        message=(
+                            f"Time to call {name} back, as planned after the last call."
+                            if callback_at is not None
+                            else f"{name} did not pick up 24 hours ago. Time to call again."
+                        ),
                         candidate_id=str(row["_id"]),
                         candidate_name=name,
                     )
@@ -3942,9 +3961,12 @@ def list_due_callbacks(user: dict = Depends(require_page("candidates"))) -> dict
             "phone": profile.get("phone"),
             "remarks": row.get("evaluation_notes"),
             "callback_marked_at": evaluated_at,
-            "due_at": evaluated_at + timedelta(hours=CALLBACK_DELAY_HOURS) if evaluated_at else None,
+            "callback_at": callback_at,
+            "due_at": due_at,
             "assigned_staff_name": row.get("assigned_staff_name"),
         })
+    # Longest overdue first, as on the Tasks screen.
+    items.sort(key=lambda item: (item["due_at"] is not None, item["due_at"] or now))
     return {"items": items, "count": len(items)}
 
 
@@ -3961,21 +3983,46 @@ def list_due_callbacks(user: dict = Depends(require_page("candidates"))) -> dict
 CALLBACK_OVERDUE_HOURS = 48
 
 
-def _callback_state(marked_at: datetime | None, now: datetime) -> tuple[str, float | None]:
-    """A callback's state and its age in hours.
+def _aware_utc(value: datetime | None) -> datetime | None:
+    """A stored timestamp as an aware UTC datetime; pymongo hands them back naive."""
+    if value is not None and value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
 
-    `scheduled` has not come round yet, `due` is ready to be called, `overdue`
-    has been sitting for two days. A task with no timestamp is treated as due
-    rather than hidden: a verdict with no clock is still work somebody owes.
+
+def callback_due_window(
+    marked_at: datetime | None, callback_at: datetime | None,
+) -> tuple[datetime | None, datetime | None]:
+    """When a callback falls due, and when it goes overdue.
+
+    A call-back time the recruiter picked on their phone (`callback_at`) wins.
+    Otherwise the CRM's own rule: due 24 hours after the verdict. Either way a
+    callback goes overdue a day after it fell due — the same 24 h / 48 h
+    reading the Tasks screen has always had. No clock at all gives no window.
     """
-    if marked_at is None:
-        return "due", None
-    age = (now - marked_at).total_seconds() / 3600
-    if age >= CALLBACK_OVERDUE_HOURS:
-        return "overdue", age
-    if age >= CALLBACK_DELAY_HOURS:
-        return "due", age
-    return "scheduled", age
+    from datetime import timedelta
+
+    if callback_at is not None:
+        due_at = callback_at
+    elif marked_at is not None:
+        due_at = marked_at + timedelta(hours=CALLBACK_DELAY_HOURS)
+    else:
+        return None, None
+    return due_at, due_at + timedelta(hours=CALLBACK_OVERDUE_HOURS - CALLBACK_DELAY_HOURS)
+
+
+def _callback_state(due_at: datetime | None, overdue_at: datetime | None, now: datetime) -> str:
+    """`scheduled` has not come round yet, `due` is ready to be called, `overdue`
+    has been sitting a day past that. A task with no clock is treated as due
+    rather than hidden: a verdict with no timestamp is still work somebody owes.
+    """
+    if due_at is None:
+        return "due"
+    if overdue_at is not None and now >= overdue_at:
+        return "overdue"
+    if now >= due_at:
+        return "due"
+    return "scheduled"
 
 
 @app.get("/tasks")
@@ -3992,69 +4039,7 @@ def list_tasks(user: dict = Depends(require_page("tasks"))) -> dict:
     without the profile being touched is a task that stops describing the
     record it came from.
     """
-    from datetime import timedelta
-
-    from app.core.models import utcnow
-
-    now = utcnow()
-    query: dict = {"evaluation_status": "callback"}
-    if user.get("role") == STAFF_ROLE:
-        query["assigned_staff_id"] = user["id"]
-
-    rows = list(
-        repo()._coll.find(
-            query,
-            {
-                "profile.full_name": 1,
-                "profile.email": 1,
-                "profile.phone": 1,
-                "profile.destination_country": 1,
-                "profile.job_title": 1,
-                "candidate_code": 1,
-                "evaluated_at": 1,
-                "evaluation_notes": 1,
-                "evaluation_score": 1,
-                "assigned_staff_id": 1,
-                "assigned_staff_name": 1,
-            },
-        )
-        # Oldest first: the longest-ignored call is the one that matters most,
-        # and it should not be on page three.
-        .sort("evaluated_at", 1)
-        .limit(500)
-    )
-
-    items = []
-    for row in rows:
-        profile = row.get("profile") or {}
-        marked_at = row.get("evaluated_at")
-        if marked_at is not None and marked_at.tzinfo is None:
-            marked_at = marked_at.replace(tzinfo=timezone.utc)
-        state, age_hours = _callback_state(marked_at, now)
-        items.append(
-            {
-                "candidate_id": str(row["_id"]),
-                "candidate_code": row.get("candidate_code") or "",
-                "candidate_name": profile.get("full_name")
-                or profile.get("email")
-                or "Unnamed candidate",
-                "phone": profile.get("phone") or "",
-                "email": profile.get("email") or "",
-                "job_title": profile.get("job_title") or "",
-                "destination_country": profile.get("destination_country") or "",
-                "remarks": row.get("evaluation_notes") or "",
-                "score": row.get("evaluation_score"),
-                "marked_at": marked_at,
-                "due_at": marked_at + timedelta(hours=CALLBACK_DELAY_HOURS) if marked_at else None,
-                "overdue_at": (
-                    marked_at + timedelta(hours=CALLBACK_OVERDUE_HOURS) if marked_at else None
-                ),
-                "state": state,
-                "age_hours": round(age_hours, 2) if age_hours is not None else None,
-                "staff_id": row.get("assigned_staff_id") or "",
-                "staff_name": row.get("assigned_staff_name") or "",
-            }
-        )
+    items = callback_task_items(user["id"] if user.get("role") == STAFF_ROLE else None)
 
     counts = {"total": len(items), "overdue": 0, "due": 0, "scheduled": 0}
     for item in items:
@@ -4070,6 +4055,263 @@ def list_tasks(user: dict = Depends(require_page("tasks"))) -> dict:
         #: Whether this response covers the whole agency or one person's desk.
         "scope": "own" if user.get("role") == STAFF_ROLE else "all",
     }
+
+
+# --------------------------------------------------------------------------- #
+#  Call backs, scheduled and closed from the CRM
+# --------------------------------------------------------------------------- #
+#: A call-back time this far in the past is still taken: a browser clock a few
+#: minutes slow should not refuse "call them now".
+CALLBACK_PAST_GRACE = 10  # minutes
+CALLBACK_MAX_AHEAD_DAYS = 365
+#: How many of a candidate's calls the profile lists.
+CANDIDATE_CALLS_LIMIT = 50
+
+
+class CallbackScheduleRequest(BaseModel):
+    callback_at: datetime
+    note: str = Field(default="", max_length=500)
+
+
+class CallbackDoneRequest(BaseModel):
+    note: str = Field(default="", max_length=500)
+
+
+def _callback_entry(action: str, user: dict, *, callback_at: datetime | None = None, note: str = "") -> dict:
+    from app.core.models import utcnow
+
+    return {
+        "action": action,
+        "at": utcnow(),
+        "by": user.get("id"),
+        "by_name": user.get("name") or user.get("email") or "",
+        "callback_at": callback_at,
+        "note": note,
+    }
+
+
+def _callback_view(candidate_id: str) -> dict:
+    """The candidate's call back as the profile shows it: the open task or None, and what happened before."""
+    from app.core.models import utcnow
+    from app.db.repository import _id_filter, _scoped
+
+    row = repo()._coll.find_one(
+        _id_filter(candidate_id), {**CALLBACK_TASK_FIELDS, "callback_history": 1},
+    ) or {}
+    history = [
+        {**entry, "at": _aware_utc(entry.get("at")), "callback_at": _aware_utc(entry.get("callback_at"))}
+        for entry in reversed(row.get("callback_history") or [])
+    ][:20]
+    return {
+        "callback": callback_task_item(row, utcnow()) if row and is_callback_task(row) else None,
+        "history": history,
+    }
+
+
+@app.post("/candidates/{candidate_id}/callback")
+def schedule_callback(
+    candidate_id: str, payload: CallbackScheduleRequest, user: dict = Depends(require_page("candidates")),
+) -> dict:
+    """Set, or move, the time to ring this candidate again.
+
+    Independent of the verdict: a shortlisted candidate can still need a call
+    on Friday. Staff schedule call backs on their own candidates; admins and
+    managers on anyone's. The reminder (`/callbacks/due`) and the Callbacks
+    page (`/tasks`) read the same `callback_at`.
+    """
+    from datetime import timedelta
+
+    from app.core.models import utcnow
+    from app.db.repository import _id_filter, _scoped
+
+    _owned_or_404(candidate_id, user)
+    now = utcnow()
+    when = payload.callback_at
+    if when.tzinfo is None or when.utcoffset() is None:
+        raise HTTPException(status_code=422, detail="callback_at must include a timezone")
+    when = when.astimezone(timezone.utc)
+    if when < now - timedelta(minutes=CALLBACK_PAST_GRACE):
+        raise HTTPException(status_code=422, detail="Choose a call-back time that has not passed.")
+    if when > now + timedelta(days=CALLBACK_MAX_AHEAD_DAYS):
+        raise HTTPException(status_code=422, detail="Choose a call-back time within the next year.")
+    note = payload.note.strip()
+    name = user.get("name") or user.get("email") or ""
+    repo()._coll.update_one(
+        _scoped(_id_filter(candidate_id), _staff_scope(user)),
+        {
+            "$set": {
+                "callback_at": when,
+                "callback_note": note,
+                "callback_set_by": user.get("id"),
+                "callback_set_by_name": name,
+                "callback_set_at": now,
+                "updated_at": now,
+            },
+            "$push": {"callback_history": _callback_entry("scheduled", user, callback_at=when, note=note)},
+        },
+    )
+    return _callback_view(candidate_id)
+
+
+@app.post("/candidates/{candidate_id}/callback/done")
+def complete_callback(
+    candidate_id: str, payload: CallbackDoneRequest, user: dict = Depends(require_page("candidates")),
+) -> dict:
+    """The candidate was called back: close the call back.
+
+    Clears the call-back time, and a "callback" verdict the phone recorded for
+    an unanswered call goes back to "pending": the call it was waiting for has
+    been made, and the profile now needs a real verdict. Every other verdict
+    is left exactly as it was.
+    """
+    from app.core.models import utcnow
+    from app.db.repository import _id_filter, _scoped
+
+    record = _owned_or_404(candidate_id, user)
+    now = utcnow()
+    updates: dict = {"callback_at": None, "callback_note": None, "updated_at": now}
+    if record.evaluation_status == "callback":
+        updates["evaluation_status"] = "pending"
+    repo()._coll.update_one(
+        _scoped(_id_filter(candidate_id), _staff_scope(user)),
+        {"$set": updates, "$push": {"callback_history": _callback_entry("done", user, note=payload.note.strip())}},
+    )
+    return _callback_view(candidate_id)
+
+
+@app.get("/candidates/{candidate_id}/calls")
+def candidate_calls(candidate_id: str, user: dict = Depends(require_page("candidates"))) -> dict:
+    """This candidate's call back, and the calls the team's phones logged with their numbers.
+
+    Calls follow the CRM's rule for reading calls (`mobile_calls._visible_user_ids`):
+    an administrator sees everyone's, a manager their branch's, a recruiter
+    their own. Recordings play only where that rule allows.
+    """
+    from app import mobile_calls
+    from app.call_analytics import STATUS_LABELS, _outcome_label, status_of
+
+    record = _readable_or_404(candidate_id, user)
+    profile = record.profile
+    numbers = sorted({
+        key for key in (
+            normalize_phone(value)
+            for value in [profile.phone, profile.phone_e164, *(profile.phone_numbers or [])]
+        ) if key
+    })
+    calls: list[dict] = []
+    if numbers:
+        query: dict = {"phone_normalized": {"$in": numbers}}
+        visible = mobile_calls._visible_user_ids(user)
+        if visible is not None:
+            query["user_id"] = {"$in": sorted(visible)}
+        rows = mobile_calls._calls().find(query, {"recording.key": 0}).sort("started_at", -1).limit(CANDIDATE_CALLS_LIMIT)
+        for row in rows:
+            status = status_of(row)
+            calls.append({
+                "id": row["_id"],
+                "started_at": _aware_utc(row.get("started_at")),
+                "direction": row.get("direction") or "unknown",
+                "status": status,
+                "status_label": STATUS_LABELS[status],
+                "duration_sec": max(0, int(row.get("duration_sec") or 0)),
+                "user_id": row.get("user_id"),
+                "user_name": row.get("user_name") or "",
+                "outcome": row.get("disposition") or None,
+                "outcome_label": _outcome_label(row["disposition"]) if row.get("disposition") else None,
+                "notes": row.get("notes") or None,
+                "has_recording": bool(row.get("recording")),
+            })
+    return {**_callback_view(candidate_id), "calls": calls, "numbers": len(numbers)}
+
+
+#: The fields a task row is built from (`callback_task_item`).
+CALLBACK_TASK_FIELDS = {
+    "profile.full_name": 1,
+    "profile.email": 1,
+    "profile.phone": 1,
+    "profile.destination_country": 1,
+    "profile.job_title": 1,
+    "candidate_code": 1,
+    "evaluation_status": 1,
+    "evaluated_at": 1,
+    "evaluation_notes": 1,
+    "evaluation_score": 1,
+    "callback_at": 1,
+    "callback_note": 1,
+    "callback_set_by_name": 1,
+    "callback_set_at": 1,
+    "assigned_staff_id": 1,
+    "assigned_staff_name": 1,
+}
+
+
+def is_callback_task(row: dict) -> bool:
+    """Whether a candidate is outstanding work: a "callback" verdict, or a call-back time set."""
+    return row.get("evaluation_status") == "callback" or row.get("callback_at") is not None
+
+
+def callback_task_item(row: dict, now: datetime) -> dict:
+    """One candidate as a task row: who, why, and when it falls due."""
+    profile = row.get("profile") or {}
+    marked_at = _aware_utc(row.get("evaluated_at"))
+    callback_at = _aware_utc(row.get("callback_at"))
+    due_at, overdue_at = callback_due_window(marked_at, callback_at)
+    age_hours = (now - marked_at).total_seconds() / 3600 if marked_at is not None else None
+    return {
+        "candidate_id": str(row["_id"]),
+        "candidate_code": row.get("candidate_code") or "",
+        "candidate_name": profile.get("full_name")
+        or profile.get("email")
+        or "Unnamed candidate",
+        "phone": profile.get("phone") or "",
+        "email": profile.get("email") or "",
+        "job_title": profile.get("job_title") or "",
+        "destination_country": profile.get("destination_country") or "",
+        "remarks": row.get("evaluation_notes") or "",
+        "score": row.get("evaluation_score"),
+        "marked_at": marked_at,
+        # Set when the recruiter picked the time on their phone or in the CRM;
+        # due_at follows it.
+        "callback_at": callback_at,
+        "callback_note": row.get("callback_note") or "",
+        "callback_set_by_name": row.get("callback_set_by_name") or "",
+        "callback_set_at": _aware_utc(row.get("callback_set_at")),
+        # "callback" when the call back is a no-answer verdict rather than a time
+        # somebody picked: closing it then sends the verdict back to pending.
+        "evaluation_status": row.get("evaluation_status") or "pending",
+        "due_at": due_at,
+        "overdue_at": overdue_at,
+        "state": _callback_state(due_at, overdue_at, now),
+        "age_hours": round(age_hours, 2) if age_hours is not None else None,
+        "staff_id": row.get("assigned_staff_id") or "",
+        "staff_name": row.get("assigned_staff_name") or "",
+    }
+
+
+def callback_task_items(staff_id: str | None) -> list[dict]:
+    """Outstanding callbacks, soonest due first: one staff member's, or everyone's for None.
+
+    A task is a candidate with a "callback" verdict, or with a call-back time
+    the recruiter set on their phone (`callback_at`) whatever the verdict.
+    Also what a recruiter's phone lists as their tasks (`app.mobile_desk`).
+    """
+    from app.core.models import utcnow
+
+    now = utcnow()
+    query: dict = {"$or": [{"evaluation_status": "callback"}, {"callback_at": {"$ne": None}}]}
+    if staff_id is not None:
+        query["assigned_staff_id"] = staff_id
+
+    rows = list(
+        repo()._coll.find(query, CALLBACK_TASK_FIELDS)
+        .sort("evaluated_at", 1)
+        .limit(500)
+    )
+    items = [callback_task_item(row, now) for row in rows]
+    # Soonest due first, so the longest-ignored call leads and is never on page
+    # three. A task with no clock counts as due and goes to the very top.
+    items.sort(key=lambda item: (item["due_at"] is not None, item["due_at"] or now))
+    return items
 
 
 # --------------------------------------------------------------------------- #
@@ -5868,14 +6110,15 @@ def delete_government_holiday(holiday_id: str, admin: dict = Depends(require_adm
 @app.get("/users")
 def list_users(_user: dict = Depends(require_page("users"))) -> dict:
     """Every account, and the pages each one reaches."""
-    from app.db.users import PAGES
+    from app.db.users import ADMIN_ONLY_PAGES, PAGES
 
     return {
         "items": [with_branch(u, u.to_public()) for u in users.list_all()],
         "branches": _branch_names(),
         # The vocabulary the permission screen renders its checkboxes from, so a
         # page added to the system appears there without a frontend release.
-        "pages": list(PAGES),
+        # Admin-only pages are left out: nobody else can be given them.
+        "pages": [page for page in PAGES if page not in ADMIN_ONLY_PAGES],
         "actions": list(ACTION_PERMISSIONS),
     }
 
@@ -6001,6 +6244,10 @@ from app.attendance.api import router as attendance_router
 from app.payroll import router as payroll_router
 from app.reimbursements import router as reimbursements_router
 from app.mobile_calls import router as mobile_calls_router
+from app.mobile_desk import router as mobile_desk_router
+from app.mobile_pairing import router as mobile_pairing_router
+from app.mobile_team import router as mobile_team_router
+from app.call_analytics import router as call_analytics_router
 
 app.include_router(attendance_router)
 # Candidate matching lives under /job-orders/{id}/matching/... and needs the
@@ -6013,6 +6260,11 @@ app.include_router(reimbursements_router)
 app.include_router(payroll_router)
 # Calls uploaded by the Call CRM Android app, and the staff views of them.
 app.include_router(mobile_calls_router)
+app.include_router(mobile_pairing_router)
+app.include_router(mobile_desk_router)
+app.include_router(mobile_team_router)
+# The administrator's Call Tracking page, read from the same uploads.
+app.include_router(call_analytics_router)
 
 
 # Serve the static files from the Next.js export, when the build produced any.

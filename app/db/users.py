@@ -59,8 +59,15 @@ PAGES = (
     "b2b-enquiries",
     "data-management",
     "users",
+    "call-tracking",
     "settings",
 )
+
+#: Pages only a Super Admin reaches, whatever anybody is granted. Call
+#: Tracking shows every recruiter's calls, numbers and recordings side by side,
+#: which is the administrator's view of the team and nobody else's; its API
+#: answers only `require_admin`, so a grant here would open an empty page.
+ADMIN_ONLY_PAGES = frozenset({"call-tracking"})
 
 #: Actions that can be granted independently of page visibility.  Keeping
 #: these separate is important: seeing the staff directory is read access;
@@ -85,8 +92,8 @@ ACTION_PERMISSIONS = (
 #: their own work in a different screen, not the whole database's PII.
 ROLE_DEFAULT_PAGES = {
     ADMIN_ROLE: set(PAGES),
-    MANAGER_ROLE: set(PAGES) - {"users"},
-    FINANCE_MANAGER_ROLE: set(PAGES) - {"users"},
+    MANAGER_ROLE: set(PAGES) - {"users"} - ADMIN_ONLY_PAGES,
+    FINANCE_MANAGER_ROLE: set(PAGES) - {"users"} - ADMIN_ONLY_PAGES,
     # "tasks" is on the staff floor rather than a grant: it is the list of
     # callbacks on the candidates already allocated to them, so an account that
     # can reach its own queue can reach the follow-ups that queue produced.
@@ -102,7 +109,10 @@ ROLE_DEFAULT_PAGES = {
 def pages_for(role: str, granted: "list[str] | None" = None) -> list[str]:
     """The pages one account may reach: its role's floor, plus its grants."""
     allowed = set(ROLE_DEFAULT_PAGES.get(role, set()))
-    allowed.update(p for p in (granted or []) if p in PAGES)
+    allowed.update(
+        p for p in (granted or [])
+        if p in PAGES and (role == ADMIN_ROLE or p not in ADMIN_ONLY_PAGES)
+    )
     return [p for p in PAGES if p in allowed]
 
 

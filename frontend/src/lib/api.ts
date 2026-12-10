@@ -1703,6 +1703,8 @@ export interface DueCallback {
   phone?: string | null;
   remarks?: string | null;
   callback_marked_at?: string | null;
+  /** The call-back time picked on the recruiter's phone, when one was; `due_at` follows it. */
+  callback_at?: string | null;
   due_at?: string | null;
   assigned_staff_name?: string | null;
 }
@@ -2197,7 +2199,17 @@ export interface CallbackTask {
   remarks: string;
   score: number | null;
   marked_at: string | null;
+  /** The call-back time picked on the recruiter's phone or in the CRM, when one was. */
+  callback_at?: string | null;
+  /** What the person who scheduled the call back noted for it. */
+  callback_note?: string;
+  callback_set_by_name?: string;
+  callback_set_at?: string | null;
+  /** "callback" when the task is a no-answer verdict, not a time somebody picked. */
+  evaluation_status?: string;
+  /** The phone's time when set, else 24 hours after the verdict. */
   due_at: string | null;
+  /** A day after `due_at`. */
   overdue_at: string | null;
   state: "scheduled" | "due" | "overdue";
   /** Hours since the callback was marked; null when the verdict has no clock. */
@@ -2218,6 +2230,260 @@ export interface CallbackTasksResponse {
 /** Every callback outstanding in the caller's scope. */
 export function listTasksAPI(): Promise<CallbackTasksResponse> {
   return request<CallbackTasksResponse>("/tasks");
+}
+
+/* ------------------------------------------------------------------------ */
+/*  Call backs on one candidate, and the calls made to them                  */
+/* ------------------------------------------------------------------------ */
+
+/** Why a call did or did not connect. Shared by the profile and Call Tracking. */
+export type CallStatus = "picked" | "not_answered" | "missed" | "declined";
+export type CallDirection = "outgoing" | "incoming" | "missed" | "rejected" | "unknown";
+
+export interface CallbackHistoryEntry {
+  action: "scheduled" | "done";
+  at: string | null;
+  by: string | null;
+  by_name: string;
+  callback_at: string | null;
+  note: string;
+}
+
+export interface CandidateCall {
+  id: string;
+  started_at: string | null;
+  direction: CallDirection;
+  status: CallStatus;
+  status_label: string;
+  duration_sec: number;
+  user_id: string | null;
+  user_name: string;
+  outcome: string | null;
+  outcome_label: string | null;
+  notes: string | null;
+  has_recording: boolean;
+}
+
+export interface CandidateCallsResponse {
+  /** The open call back, or null when none is owed. */
+  callback: CallbackTask | null;
+  history: CallbackHistoryEntry[];
+  calls: CandidateCall[];
+  /** How many phone numbers the candidate has on file to match calls against. */
+  numbers: number;
+}
+
+export function getCandidateCallsAPI(candidateId: string): Promise<CandidateCallsResponse> {
+  return request<CandidateCallsResponse>(`/candidates/${encodeURIComponent(candidateId)}/calls`, { cache: "no-store" });
+}
+
+/** Set or move the time to ring a candidate again. `callbackAt` is an ISO instant with its offset. */
+export function scheduleCallbackAPI(
+  candidateId: string, callbackAt: string, note = "",
+): Promise<Omit<CandidateCallsResponse, "calls" | "numbers">> {
+  return request(`/candidates/${encodeURIComponent(candidateId)}/callback`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ callback_at: callbackAt, note }),
+  });
+}
+
+/** The candidate was called back: close the call back. */
+export function completeCallbackAPI(
+  candidateId: string, note = "",
+): Promise<Omit<CandidateCallsResponse, "calls" | "numbers">> {
+  return request(`/candidates/${encodeURIComponent(candidateId)}/callback/done`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ note }),
+  });
+}
+
+/** A call's recording, playable straight from an <audio> element. */
+export function callRecordingUrl(callId: string): string {
+  const token = getToken();
+  return `${API_BASE}/api/mobile/calls/${encodeURIComponent(callId)}/recording${token ? `?token=${encodeURIComponent(token)}` : ""}`;
+}
+
+/* ------------------------------------------------------------------------ */
+/*  Call Tracking (Super Admin)                                              */
+/* ------------------------------------------------------------------------ */
+
+export interface CallFigures {
+  calls: number;
+  picked: number;
+  not_picked: number;
+  not_answered: number;
+  missed: number;
+  declined: number;
+  outgoing: number;
+  incoming: number;
+  /** picked / calls, 0..1; null with no calls. */
+  pickup_rate: number | null;
+  talk_sec: number;
+  avg_talk_sec: number | null;
+  longest_sec: number;
+  recordings: number;
+  with_outcome: number;
+}
+
+export interface MissedFigures {
+  missed_returned: number;
+  missed_open: number;
+  avg_return_min: number | null;
+}
+
+export interface CallSeriesSlot {
+  key: string;
+  label: string;
+  weekday?: string;
+  start: string;
+  calls: number;
+  picked: number;
+  not_picked: number;
+}
+
+export interface CallStaffRow extends CallFigures, MissedFigures {
+  user_id: string;
+  name: string;
+  email: string;
+  role: string;
+  branch: string;
+  active: boolean;
+  device_status: "approved" | "revoked" | "unlinked";
+  device_last_seen_at: string | null;
+  last_call_at: string | null;
+  callbacks_overdue: number;
+  outcomes_logged: number;
+  outcomes_expected: number;
+  /** Calls per chart slot, aligned with `series`. */
+  trend: number[];
+}
+
+export interface CallCandidateRef {
+  id: string;
+  name: string;
+  code: string;
+}
+
+export interface WaitingMissedCall {
+  id: string;
+  missed_at: string | null;
+  phone_number: string;
+  contact_name: string | null;
+  candidate: CallCandidateRef | null;
+  user_id: string;
+  user_name: string;
+}
+
+export interface CallAnalytics {
+  range: {
+    from: string;
+    to: string;
+    days: number;
+    granularity: "hour" | "day" | "week";
+    previous_from: string;
+    previous_to: string;
+  };
+  user_id: string | null;
+  totals: CallFigures & MissedFigures;
+  previous: CallFigures;
+  series: CallSeriesSlot[];
+  heatmap: { weekday: number; hour: number; calls: number; picked: number }[];
+  outcomes: { key: string; label: string; count: number }[];
+  staff: CallStaffRow[];
+  waiting: WaitingMissedCall[];
+  phones: { linked: number; people: number };
+}
+
+export interface CallLogRow {
+  id: string;
+  started_at: string | null;
+  user_id: string;
+  user_name: string;
+  direction: CallDirection;
+  phone_number: string;
+  contact_name: string | null;
+  candidate: CallCandidateRef | null;
+  duration_sec: number;
+  status: CallStatus;
+  outcome: string | null;
+  outcome_label: string | null;
+  notes: string | null;
+  has_recording: boolean;
+}
+
+export interface CallLogFilters {
+  date_from: string;
+  date_to: string;
+  user_id?: string;
+  status?: "picked" | "not_picked" | CallStatus;
+  direction?: "outgoing" | "incoming";
+  outcome?: string;
+  q?: string;
+}
+
+function callQuery(params: Record<string, string | number | undefined>): string {
+  const query = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== "") query.set(key, String(value));
+  }
+  return query.toString();
+}
+
+export function getCallAnalyticsAPI(params: { date_from: string; date_to: string; user_id?: string }): Promise<CallAnalytics> {
+  return request<CallAnalytics>(`/api/calls/analytics?${callQuery(params)}`, { cache: "no-store" });
+}
+
+export function getCallLogAPI(filters: CallLogFilters, limit: number, skip: number): Promise<{ total: number; items: CallLogRow[] }> {
+  return request(`/api/calls/log?${callQuery({ ...filters, limit, skip })}`, { cache: "no-store" });
+}
+
+/** The filtered call log as a CSV download link. */
+export function callLogCsvUrl(filters: CallLogFilters): string {
+  return `${API_BASE}/api/calls/log.csv?${callQuery({ ...filters, token: getToken() ?? undefined })}`;
+}
+
+/** A one-time QR code that signs the PlaceDesk Calls app in as the current user. */
+export interface PhonePairing {
+  pairing_id: string;
+  qr_payload: string;
+  /** SVG data URI, ready for an <img>. */
+  qr_svg: string;
+  expires_at: string;
+  ttl_seconds: number;
+}
+
+export type PhonePairingStatus =
+  | { status: "pending"; expires_at: string }
+  | { status: "linked"; device_name: string; linked_at: string }
+  | { status: "expired" };
+
+/** A phone signed in to the CRM (by QR or password). */
+export interface LinkedPhone {
+  id: string;
+  user_id: string;
+  device_name: string;
+  app_version: string;
+  last_seen_at: string | null;
+  revoked: boolean;
+}
+
+export function createPhonePairing(): Promise<PhonePairing> {
+  return request<PhonePairing>("/api/mobile/pairing", { method: "POST" });
+}
+
+export function getPhonePairing(pairingId: string): Promise<PhonePairingStatus> {
+  return request<PhonePairingStatus>(`/api/mobile/pairing/${encodeURIComponent(pairingId)}`, { cache: "no-store" });
+}
+
+/** Phones the caller may see: an administrator gets everyone's, so filter by user_id for "mine". */
+export function listLinkedPhones(): Promise<{ items: LinkedPhone[] }> {
+  return request<{ items: LinkedPhone[] }>("/api/mobile/devices", { cache: "no-store" });
+}
+
+export function signOutPhone(deviceId: string): Promise<{ status: string }> {
+  return request<{ status: string }>(`/api/mobile/devices/${encodeURIComponent(deviceId)}`, { method: "DELETE" });
 }
 
 export interface CountryRow {

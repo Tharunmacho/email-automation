@@ -529,7 +529,8 @@ EVALUATION_STATUSES = (
     "on_hold",
     "hired",
     #: Staff phoned the candidate and nobody picked up. Due for another call
-    #: 24 hours after the verdict was recorded — see `/callbacks/due`.
+    #: 24 hours after the verdict was recorded, or at the `callback_at` time
+    #: set on the phone — see `/callbacks/due`.
     "callback",
 )
 
@@ -869,6 +870,11 @@ class CandidateRecord(BaseModel):
     # When the "call them again" reminder for a callback verdict was raised, so
     # it is raised once per callback rather than on every poll.
     callback_notified_at: Optional[datetime] = None
+    # When to call back, as picked on the recruiter's phone after a call. While
+    # set, the candidate is a task whatever the verdict (see `/tasks`), falling
+    # due at this time instead of 24 hours after the verdict. Any verdict
+    # recorded on the web clears it, as does a fresh allocation.
+    callback_at: Optional[datetime] = None
     # Every verdict saved and every review completed or reopened, oldest first:
     # who did it, the status and rating they chose, and their remarks. The
     # verdict fields above only hold the latest; this is the audit trail the

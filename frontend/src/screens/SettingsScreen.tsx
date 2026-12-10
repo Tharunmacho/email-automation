@@ -10,6 +10,7 @@ import {
   type IngestRules,
   type ManagedUser,
 } from "@/lib/api";
+import LinkPhonePanel from "@/components/LinkPhonePanel";
 import { roleLabel } from "@/lib/roles";
 
 interface SettingsScreenProps {
@@ -131,6 +132,8 @@ export default function SettingsScreen({ user, onSignOut }: SettingsScreenProps)
           </button>
         </div>
       </section>
+
+      <LinkPhonePanel userId={user.id} />
 
       {isAdmin && (
         <section className="ds-panel settings-config" aria-labelledby="settings-config-title">

@@ -1,0 +1,970 @@
+/* Call Tracking (CallTrackingScreen.tsx).
+ *
+ * Two series colours and nothing else: the accent for a call that was picked,
+ * a slate grey for one that was not. Every other mark (ranked bars, heatmap,
+ * meters, sparklines) is one hue at a time, and text always stays in the text
+ * inks. Status colours (red, amber, green) appear only on status, beside an
+ * icon or a word.
+ */
+
+.root {
+  --ct-picked: var(--primary);
+  --ct-missed: #8f9bb0;
+  --ct-surface: var(--bg-card);
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+:global(:root[data-theme="dark"]) .root {
+  --ct-missed: #5b6779;
+}
+
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+}
+
+.root :global(.ds-panel) {
+  margin: 0;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.quiet {
+  color: var(--text-light);
+}
+
+.stale {
+  opacity: 0.6;
+  transition: opacity 0.15s ease;
+}
+
+/* ── Filters ─────────────────────────────────────────────────────────────── */
+.filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.customRange {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+}
+
+.rangeNote {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-left: auto;
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+}
+
+.personBar {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--border-main);
+  border-radius: var(--radius-md);
+  background: var(--tint-1);
+  font-size: 0.85rem;
+  color: var(--text-muted);
+}
+
+.personBar strong {
+  color: var(--text-main);
+}
+
+.personBar button {
+  margin-left: auto;
+}
+
+.notice {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+  padding: 0.85rem 1rem;
+  border: 1px solid var(--border-main);
+  border-left: 3px solid var(--primary);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--text-muted);
+  font-size: 0.84rem;
+  line-height: 1.45;
+}
+
+.notice svg {
+  flex: none;
+  margin-top: 1px;
+  color: var(--primary);
+}
+
+.notice div {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+
+.notice strong {
+  color: var(--text-main);
+}
+
+/* ── Headline figures ────────────────────────────────────────────────────── */
+.kpis {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 0.85rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+@media (max-width: 1400px) {
+  .kpis {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 720px) {
+  .kpis {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.kpi {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  min-width: 0;
+  padding: 0.95rem 1rem;
+  border: 1px solid var(--border-main);
+  border-radius: var(--radius-xl);
+  background: var(--bg-card);
+  box-shadow: var(--shadow-md);
+}
+
+:global(:root[data-theme="dark"]) .kpi {
+  box-shadow: none;
+}
+
+/* The series a tile counts is marked by a short rule in its colour, never by
+   colouring the number. */
+.kpi_picked::before,
+.kpi_missed::before {
+  content: "";
+  position: absolute;
+  top: 0.95rem;
+  left: 0;
+  width: 3px;
+  height: 1.1rem;
+  border-radius: 0 3px 3px 0;
+  background: var(--ct-picked);
+}
+
+.kpi_missed::before {
+  background: var(--ct-missed);
+}
+
+.kpiTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.kpiLabel {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.kpiIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--tint-2);
+  color: var(--text-muted);
+}
+
+.kpi_alert .kpiIcon {
+  background: var(--warning-fill, var(--tint-2));
+  color: var(--warning-ink);
+}
+
+.kpiValueRow {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.kpiValue {
+  font-family: var(--font-numeric);
+  font-size: 1.65rem;
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: -0.02em;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+}
+
+.kpiFoot {
+  margin: 0;
+  font-size: 0.74rem;
+  line-height: 1.4;
+  color: var(--text-light);
+}
+
+.delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.15rem;
+  padding: 0.1rem 0.4rem;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.delta_good {
+  background: var(--success-fill);
+  color: var(--success-ink);
+}
+
+.delta_bad {
+  background: var(--error-fill);
+  color: var(--error-ink);
+}
+
+.delta_flat {
+  background: var(--tint-2);
+  color: var(--text-muted);
+}
+
+.meter {
+  position: relative;
+  display: block;
+  height: 6px;
+  min-width: 48px;
+  border-radius: 999px;
+  background: var(--tint-2);
+  overflow: hidden;
+}
+
+.meterFill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  border-radius: 999px;
+  background: var(--ct-picked);
+}
+
+/* ── Calls over time ─────────────────────────────────────────────────────── */
+.legend {
+  display: inline-flex;
+  gap: 1rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.legend span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+}
+
+.swatchPicked,
+.swatchMissed {
+  display: inline-block;
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--ct-picked);
+}
+
+.swatchMissed {
+  background: var(--ct-missed);
+}
+
+.chartWrap {
+  position: relative;
+  width: 100%;
+  padding: 0.25rem 0 0;
+}
+
+.chart {
+  display: block;
+  width: 100%;
+  overflow: visible;
+  border-radius: var(--radius-sm);
+}
+
+.chart:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 4px;
+}
+
+.gridline {
+  stroke: var(--border-main);
+  stroke-width: 1;
+  stroke-dasharray: 2 4;
+}
+
+.baseline {
+  stroke: var(--border-main);
+  stroke-width: 1;
+}
+
+.axisText {
+  fill: var(--text-light);
+  /* Greyscale smoothing: subpixel smoothing tints small labels orange or blue. */
+  -webkit-font-smoothing: antialiased;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.barPicked {
+  fill: var(--ct-picked);
+}
+
+.barMissed {
+  fill: var(--ct-missed);
+}
+
+.activeBand {
+  fill: var(--tint-2);
+}
+
+.hit {
+  fill: transparent;
+  cursor: default;
+}
+
+.tooltip {
+  position: absolute;
+  top: 0;
+  transform: translate(-50%, -6px);
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 156px;
+  padding: 0.6rem 0.7rem;
+  border: 1px solid var(--border-main);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  box-shadow: var(--shadow-lg);
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  pointer-events: none;
+  z-index: 2;
+}
+
+.tooltip strong {
+  color: var(--text-main);
+  font-size: 0.8rem;
+}
+
+.tipRow {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+}
+
+.tipRow b {
+  margin-left: auto;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+}
+
+.tipTotal {
+  padding-top: 0.3rem;
+  border-top: 1px solid var(--border-main);
+  font-weight: 600;
+}
+
+/* ── Two panels side by side ─────────────────────────────────────────────── */
+.split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.25rem;
+}
+
+@media (max-width: 1100px) {
+  .split {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.split > :global(.ds-panel) {
+  margin: 0;
+}
+
+/* ── Ranked bars ─────────────────────────────────────────────────────────── */
+.ranked {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.rankedRow {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  width: 100%;
+  padding: 0.55rem 0.6rem;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  color: inherit;
+}
+
+button.rankedRow {
+  cursor: pointer;
+}
+
+button.rankedRow:hover,
+button.rankedRow:focus-visible {
+  background: var(--tint-1);
+}
+
+button.rankedRow:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 1px;
+}
+
+.rankedHead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.rankedLabel {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--text-main);
+}
+
+.rankedValue {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 0.4rem;
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+}
+
+.rankedValue small {
+  min-width: 2.4rem;
+  text-align: right;
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-light);
+}
+
+.rankedTrack {
+  display: block;
+  height: 10px;
+}
+
+.rankedBar {
+  display: block;
+  height: 100%;
+  border-radius: 0 4px 4px 0;
+}
+
+.rankedBarPicked {
+  background: var(--ct-picked);
+}
+
+.rankedBarMissed {
+  background: var(--ct-missed);
+}
+
+.rankedBarMuted {
+  background: var(--tint-3);
+}
+
+.rankedHint {
+  font-size: 0.72rem;
+  color: var(--text-light);
+}
+
+.emptyNote {
+  margin: 0;
+  padding: 1rem 0.6rem;
+  font-size: 0.84rem;
+  color: var(--text-light);
+}
+
+/* ── Staff table ─────────────────────────────────────────────────────────── */
+.staffTable td,
+.logTable td {
+  vertical-align: middle;
+}
+
+.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+th.num .sortBtn {
+  justify-content: flex-end;
+  width: 100%;
+}
+
+.sub {
+  display: block;
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--text-light);
+}
+
+.sortBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.sortBtn:hover,
+.sortOn {
+  color: var(--text-main);
+}
+
+.sortBtn:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+
+.rowOn td {
+  background: rgba(var(--primary-rgb), 0.06);
+}
+
+.avatar {
+  flex: none;
+}
+
+.rateCell {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-width: 112px;
+}
+
+.rateCell .meter {
+  flex: 1;
+}
+
+.rateCell b {
+  min-width: 2.6rem;
+  text-align: right;
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+  color: var(--text-main);
+}
+
+.alertNum {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 1.5rem;
+  padding: 0 0.35rem;
+  border-radius: 999px;
+  background: var(--warning-fill, var(--tint-2));
+  color: var(--warning-ink);
+  font-weight: 700;
+}
+
+.phoneState {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  font-size: 0.82rem;
+  white-space: nowrap;
+}
+
+.phoneState small {
+  display: block;
+  font-size: 0.72rem;
+  color: var(--text-light);
+}
+
+.dotOn,
+.dotOff {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  margin-top: 0.35rem;
+  border-radius: 50%;
+  background: var(--success);
+}
+
+.dotOff {
+  background: transparent;
+  box-shadow: inset 0 0 0 1.5px var(--text-light);
+}
+
+.spark {
+  display: block;
+  overflow: visible;
+}
+
+.sparkLine {
+  fill: none;
+  stroke: var(--ct-picked);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+
+.sparkArea {
+  fill: rgba(var(--primary-rgb), 0.1);
+}
+
+.sparkIdle {
+  fill: none;
+  stroke: var(--tint-3);
+  stroke-width: 1.5;
+}
+
+.spark polygon:not(.sparkArea) {
+  fill: none;
+}
+
+.sparkDot {
+  fill: var(--ct-picked);
+  stroke: var(--ct-surface);
+  stroke-width: 2;
+}
+
+/* ── Heatmap ─────────────────────────────────────────────────────────────── */
+.heat {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.heatGrid {
+  display: grid;
+  gap: 3px;
+  align-items: center;
+}
+
+.heatRowContents {
+  display: contents;
+}
+
+.heatHour {
+  font-size: 0.66rem;
+  color: var(--text-light);
+  white-space: nowrap;
+  overflow: visible;
+}
+
+.heatDay {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.heatCell {
+  display: block;
+  height: 22px;
+  border-radius: 4px;
+}
+
+.heatEmpty {
+  background: var(--tint-1);
+  box-shadow: inset 0 0 0 1px var(--tint-2);
+}
+
+.heatActive {
+  outline: 2px solid var(--text-main);
+  outline-offset: 1px;
+}
+
+.heatFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.heatReadout {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.heatScale {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--text-light);
+}
+
+.heatScale i {
+  display: inline-block;
+  width: 72px;
+  height: 8px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(var(--primary-rgb), 0.14), rgba(var(--primary-rgb), 1));
+}
+
+/* ── Missed calls waiting ────────────────────────────────────────────────── */
+.waiting {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.waiting li {
+  display: flex;
+  align-items: center;
+  gap: 0.7rem;
+  padding: 0.6rem 0.25rem;
+  border-top: 1px solid var(--border-main);
+}
+
+.waiting li:first-child {
+  border-top: 0;
+}
+
+.waitingIcon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--tint-2);
+  color: var(--text-muted);
+}
+
+.waitingText {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.waitingText strong,
+.waitingText .link {
+  font-size: 0.86rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.waitingText small {
+  font-size: 0.74rem;
+  color: var(--text-light);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.waitingAge {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--text-main);
+  font-variant-numeric: tabular-nums;
+}
+
+.waitingAge small {
+  font-size: 0.68rem;
+  font-weight: 500;
+  color: var(--text-light);
+}
+
+.allClear {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 1rem 0.25rem;
+  font-size: 0.86rem;
+  color: var(--text-muted);
+}
+
+.allClear svg {
+  color: var(--success);
+}
+
+/* ── Call log ────────────────────────────────────────────────────────────── */
+.link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  font-weight: 700;
+  color: var(--text-main);
+  text-align: left;
+  text-decoration: underline;
+  text-decoration-color: var(--border-main);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+.link:hover {
+  text-decoration-color: currentColor;
+}
+
+.when {
+  display: flex;
+  flex-direction: column;
+  font-weight: 600;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.when small,
+.contact small {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--text-light);
+}
+
+.staffCell {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.45rem;
+  white-space: nowrap;
+}
+
+.staffCell .avatar {
+  width: 24px;
+  height: 24px;
+  font-size: 0.62rem;
+}
+
+.contact {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 220px;
+}
+
+.contact strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.direction {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.status {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  white-space: nowrap;
+  color: var(--text-main);
+}
+
+/* The pill carries the series mark at its edge; its words stay in text ink. */
+.statusPicked {
+  background: rgba(var(--primary-rgb), 0.1);
+  box-shadow: inset 3px 0 0 var(--ct-picked);
+}
+
+.statusMissed {
+  background: var(--tint-2);
+  box-shadow: inset 3px 0 0 var(--ct-missed);
+}
+
+.notes {
+  max-width: 240px;
+}
+
+.notes span:first-child {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  white-space: normal;
+  font-size: 0.8rem;
+  line-height: 1.35;
+}
+
+.playBtn {
+  white-space: nowrap;
+}
+
+.player {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+}
+
+.player audio {
+  height: 32px;
+  width: 220px;
+}
+
+.pager {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  padding-top: 0.85rem;
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.pager > span {
+  margin-right: auto;
+}
