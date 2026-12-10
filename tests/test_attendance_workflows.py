@@ -44,7 +44,7 @@ from app.attendance.models import (
     Shift,
 )
 from app.attendance.repository import AttendanceRepository
-from app.attendance.service import AttendanceError, AttendanceService
+from app.attendance.service import AttendanceService
 from app.db.users import ADMIN_ROLE, FINANCE_MANAGER_ROLE, MANAGER_ROLE, STAFF_ROLE, User
 
 STAFF = {"id": "staff-1", "role": STAFF_ROLE}
@@ -110,11 +110,8 @@ def test_an_early_punch_is_recorded_without_an_approved_request(env):
 
 def test_the_full_early_check_in_workflow(env):
     """Request -> approve -> punch early -> credited as coverage."""
-    # Asked and approved before the shift starts, which is the rule under test
-    # in `test_an_early_check_in_must_be_requested_before_the_shift_starts`.
-    # The clock is pinned for the same reason it is pinned there: left on the
-    # real one, this read "before 10:00 IST on 2026-10-05", which stopped being
-    # true the day after it was written and failed every run since.
+    # Asked and approved before the shift starts. The clock is pinned so the
+    # test reads the same on any day it runs.
     with patch("app.attendance.service.datetime") as clock:
         clock.now.return_value = datetime(2026, 10, 5, 2, 0, tzinfo=timezone.utc)  # 07:30 IST
         permission = env.request_permission("staff-1", PermissionRequest(
@@ -152,15 +149,59 @@ def test_the_full_early_check_in_workflow(env):
     assert day["uncovered_minutes"] == 0
 
 
-def test_an_early_check_in_must_be_requested_before_the_shift_starts(env):
-    """Approval after the fact is not pre-approval."""
+def _punch_day(env, day: date, check_in: datetime, check_out: datetime) -> None:
+    for action, at in (("check_in", check_in), ("check_out", check_out)):
+        env.punch(
+            "staff-1",
+            PunchRequest(action=action, idempotency_key=f"{day}-{action}", occurred_at=at),
+            allow_recorded_time=True,
+        )
+
+
+def _ask_days_later(env, day: date, kind: str, minutes: int = 0) -> dict:
+    """File a request three days after its date, long after the shift ended."""
     with patch("app.attendance.service.datetime") as clock:
-        clock.now.return_value = datetime(2026, 10, 5, 6, 0, tzinfo=timezone.utc)  # 11:30 IST
-        with pytest.raises(AttendanceError, match="before shift start"):
-            env.request_permission("staff-1", PermissionRequest(
-                attendance_date=date(2026, 10, 5), kind="early_check_in",
-                requested_minutes=30, reason="Too late to ask",
-            ))
+        clock.now.return_value = datetime(day.year, day.month, day.day + 3, 6, 0, tzinfo=timezone.utc)
+        return env.request_permission("staff-1", PermissionRequest(
+            attendance_date=day, kind=kind, requested_minutes=minutes, reason="Asked for afterwards",
+        ))
+
+
+@pytest.mark.parametrize("kind", ["late", "early_exit", "early_check_in", "work_from_home"])
+def test_a_permission_can_be_requested_after_its_day(env, kind):
+    """Any permission can be asked for after the day; the approvers decide."""
+    permission = _ask_days_later(env, date(2026, 12, 5), kind, minutes=65)
+    assert permission["status"] == "pending"
+
+
+def test_a_late_permission_asked_for_afterwards_changes_the_day_once_approved(env):
+    """Saturday 5 Dec 2026: 65 minutes late, asked for on the Tuesday after."""
+    saturday = date(2026, 12, 5)
+    # 11:05 to 19:00 IST: 65 minutes short, as late arrival can only be made up
+    # by staying past 19:00.
+    _punch_day(env, saturday, datetime(2026, 12, 5, 5, 35, tzinfo=timezone.utc),
+               datetime(2026, 12, 5, 13, 30, tzinfo=timezone.utc))
+    assert env.day("staff-1", saturday)["uncovered_minutes"] == 65
+
+    permission = _ask_days_later(env, saturday, "late", minutes=65)
+    assert env.day("staff-1", saturday)["uncovered_minutes"] == 65  # pending changes nothing
+
+    env.decide_permission(permission["id"], PermissionDecision(approved=True, reason="Approved"), "manager-1")
+    after = env.day("staff-1", saturday)
+    assert after["approved_actual_minutes"] == 65
+    assert after["uncovered_minutes"] == 0
+    assert after["status"] == "PP"
+
+
+def test_an_early_exit_can_be_requested_after_checking_out(env):
+    """Leaving first and asking afterwards is allowed; approval covers the time."""
+    friday = date(2026, 12, 4)
+    # 10:00 to 18:00 IST: an hour short.
+    _punch_day(env, friday, datetime(2026, 12, 4, 4, 30, tzinfo=timezone.utc),
+               datetime(2026, 12, 4, 12, 30, tzinfo=timezone.utc))
+    permission = _ask_days_later(env, friday, "early_exit", minutes=60)
+    env.decide_permission(permission["id"], PermissionDecision(approved=True, reason="Approved"), "manager-1")
+    assert env.day("staff-1", friday)["uncovered_minutes"] == 0
 
 
 # --------------------------------------------------------------------------- #

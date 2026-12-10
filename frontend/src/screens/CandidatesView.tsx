@@ -211,6 +211,56 @@ function getAdded(candidate: CandidateRecord): string {
   return Number.isNaN(date.getTime()) ? "—" : formatDateFull(date);
 }
 
+/** The staff remarks saved on the profile, or "" when nobody has written any. */
+function getRemarks(candidate: CandidateRecord): string {
+  return (candidate.evaluation_notes ?? "").trim();
+}
+
+/** About what three lines of the remarks column hold; past it a remark folds. */
+const REMARK_PREVIEW_CHARS = 110;
+
+/**
+ * The staff remarks, readable from the list without opening the profile.
+ *
+ * A long remark shows its first three lines and a "Show more" that opens it in
+ * place. The toggle stops the click, so it never opens the profile as well.
+ */
+function RemarksPreview({
+  text,
+  expanded,
+  onToggle,
+}: {
+  text: string;
+  expanded: boolean;
+  onToggle: () => void;
+}) {
+  if (!text) return <span className="candidate-remarks is-empty">No remarks yet</span>;
+  const long = text.length > REMARK_PREVIEW_CHARS || text.split("\n").length > 3;
+  return (
+    <span className="candidate-remarks">
+      <span
+        className={`candidate-remarks-text${expanded ? "" : " is-clamped"}`}
+        title={expanded ? undefined : text}
+      >
+        {text}
+      </span>
+      {long && (
+        <button
+          type="button"
+          className="candidate-remarks-toggle"
+          aria-expanded={expanded}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggle();
+          }}
+        >
+          {expanded ? "Show less" : "Show more"}
+        </button>
+      )}
+    </span>
+  );
+}
+
 type StatusKey = "verified" | "review" | "active";
 
 /**
@@ -271,7 +321,7 @@ type SortDir = "asc" | "desc";
  * of the pool, and a phone column beside an email already printed under the
  * name. What is left is what a recruiter scans down — who, what they do, how
  * long they have done it, how to reach them, when they arrived, where they
- * stand.
+ * stand, and what staff wrote about them.
  */
 const COLUMNS: { key: string; label: string; sort?: SortKey; align?: "num" }[] = [
   { key: "name", label: "Candidate", sort: "name" },
@@ -279,6 +329,7 @@ const COLUMNS: { key: string; label: string; sort?: SortKey; align?: "num" }[] =
   { key: "experience", label: "Experience", sort: "experience", align: "num" },
   { key: "contact", label: "Contact" },
   { key: "workflow", label: "Assignment & status", sort: "status" },
+  { key: "remarks", label: "Remarks" },
   { key: "actions", label: "" },
 ];
 
@@ -314,6 +365,15 @@ export default function CandidatesView({
   const [pageSize, setPageSize] = useState(12);
   const [view, setView] = useState<"table" | "cards">("table");
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null);
+  // Candidates whose long remarks are opened out in the list.
+  const [openRemarks, setOpenRemarks] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleRemarks = (id: string) =>
+    setOpenRemarks((current) => {
+      const next = new Set(current);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
   const [assigning, setAssigning] = useState<CandidateRecord | null>(null);
   const [staff, setStaff] = useState<StaffMember[]>([]);
   const [selectedStaffId, setSelectedStaffId] = useState("");
@@ -876,6 +936,16 @@ export default function CandidatesView({
                       <dt>Source bot</dt>
                       <dd>{getSourceLine(candidate)}</dd>
                     </div>
+                    <div className="ds-mini-remarks">
+                      <dt>Remarks</dt>
+                      <dd>
+                        <RemarksPreview
+                          text={getRemarks(candidate)}
+                          expanded={openRemarks.has(candidate.id)}
+                          onToggle={() => toggleRemarks(candidate.id)}
+                        />
+                      </dd>
+                    </div>
                   </dl>
 
                   <div className="ds-mini-foot" onClick={(e) => e.stopPropagation()}>
@@ -976,6 +1046,14 @@ export default function CandidatesView({
                             {status.label}
                           </span>
                         </span>
+                      </td>
+
+                      <td className="candidate-remarks-cell" data-label="Remarks">
+                        <RemarksPreview
+                          text={getRemarks(candidate)}
+                          expanded={openRemarks.has(candidate.id)}
+                          onToggle={() => toggleRemarks(candidate.id)}
+                        />
                       </td>
 
                       <td className="is-actions" data-label="Actions" onClick={(e) => e.stopPropagation()}>

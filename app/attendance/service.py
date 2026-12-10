@@ -5,7 +5,7 @@ from datetime import date, datetime, time, timedelta, timezone
 from zoneinfo import ZoneInfo
 import calendar
 
-from app.attendance.engine import AttendancePolicy, as_utc, calculate_day, local_day, settled_day, shift_bounds
+from app.attendance.engine import AttendancePolicy, as_utc, calculate_day, local_day, settled_day
 from app.attendance.models import AttendanceStatus, AdjustmentRequest, AttendanceCorrectionRequest, CalendarDayRequest, DutyPlanRequest, ExtraOTDecision, ExtraOTRequest, PermissionDecision, PermissionRequest, PunchRequest, Shift, ShiftAssignmentRequest
 from app.attendance.office_calendar import festival_holiday, standard_shift
 from app.attendance.repository import AttendanceRepository
@@ -211,19 +211,11 @@ class AttendanceService:
         return result
 
     def request_permission(self, employee_id: str, request: PermissionRequest) -> dict:
-        now = datetime.now(timezone.utc)
-        shift = self._shift(employee_id, request.attendance_date)
-        start, end = shift_bounds(request.attendance_date, shift, self.policy.timezone_name)
-        # An early check-in only makes sense before the shift starts. Late and
-        # work-from-home can be asked for during the shift, until it ends.
-        if request.kind == "early_check_in" and now >= start:
-            raise AttendanceError(f"{request.kind} permission must be requested before shift start")
-        if request.kind in {"late", "work_from_home"} and now >= end:
-            raise AttendanceError(f"{request.kind} permission must be requested before the shift ends")
-        if request.kind == "early_exit":
-            punches = self.repository.events_for_day(employee_id, request.attendance_date)
-            if now >= end or any(row["action"] == "check_out" for row in punches):
-                raise AttendanceError("early-exit permission must be requested before leaving")
+        # No deadline on asking, for any kind: a permission can be requested
+        # for any day, before, during or after it (decided 2026-12-10). The
+        # approvers decide whether it stands, and as every day is recalculated
+        # on each read, an approval for a past day changes that day's attendance
+        # and the payroll built from it.
         if request.kind == "weekly_off":
             self._check_weekly_off_request(employee_id, request.attendance_date)
         record = {

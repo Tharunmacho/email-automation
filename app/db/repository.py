@@ -170,6 +170,9 @@ LIST_PROJECTION = {
     "evaluation_status": 1,
     "evaluation_score": 1,
     "evaluated_at": 1,
+    # The staff remarks, so the list can show them without opening the profile.
+    # Capped at 1,000 characters when saved, and empty for most of the pool.
+    "evaluation_notes": 1,
     # Where the candidate stands with the outside world. The list has to be able
     # to show that somebody is out with a company, or locked to a placement,
     # without opening every profile to find out.

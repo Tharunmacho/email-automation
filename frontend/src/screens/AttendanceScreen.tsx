@@ -174,11 +174,14 @@ function coverOutcome(permission: AttendancePermission): string | null {
   return handover.reason || "Handover skipped";
 }
 
-/** Kinds the backend requires to be filed before the shift begins. */
-const BEFORE_SHIFT_KINDS: AttendancePermission["kind"][] = [
-  "late",
-  "early_check_in",
+/**
+ * Kinds whose form says they can be asked for after the day. None has a
+ * deadline: once approved, the day they name is recalculated.
+ */
+const ASK_ANYTIME_KINDS: AttendancePermission["kind"][] = [
+  ...TIMED_KINDS,
   "work_from_home",
+  "official_duty",
 ];
 
 const ATTENDED = new Set(["P", "LT", "EE", "PP", "OD", "WFH", "PL"]);
@@ -1185,11 +1188,10 @@ export default function AttendanceScreen({ user, onToast }: Props) {
                       permission uses your separate {allowance.graceAllowed}-minute grace first, then is deducted.
                     </p>
                   )}
-                  {BEFORE_SHIFT_KINDS.includes(kind) && (
+                  {ASK_ANYTIME_KINDS.includes(kind) && (
                     <p className="attendance-form-note">
-                      {kind === "early_check_in"
-                        ? "Send this before your shift starts. Without an approved early check-in the system will not accept an early punch."
-                        : "You can request this before or during your shift, until it ends."}
+                      You can request this at any time: before, during or after the day. Once it is
+                      approved, that day&rsquo;s attendance is updated.
                     </p>
                   )}
                   {kind === "weekly_off" && (
@@ -1238,7 +1240,7 @@ export default function AttendanceScreen({ user, onToast }: Props) {
               <ul>
                 <li><Clock3 size={15} /><span><strong>8 payable hours</strong>Your shift: {shiftStartLabel}–{shiftEndLabel} with a one-hour break</span></li>
                 <li><Clock3 size={15} /><span><strong>Late? Stay late</strong>Came in after {shiftStartLabel}? Stay that much later to make it up — time counts until {makeUpUntilLabel}. Coming before {shiftStartLabel} does not count, so work until {shiftEndLabel} either way</span></li>
-                <li><ShieldCheck size={15} /><span><strong>3 hours paid permission</strong>Late arrival or early leaving, asked in advance and approved by the finance manager</span></li>
+                <li><ShieldCheck size={15} /><span><strong>3 hours paid permission</strong>Late arrival or early leaving, asked for any time and approved by the finance manager</span></li>
                 <li><Clock3 size={15} /><span><strong>60 min grace</strong>Automatic, for late or early time without a permission</span></li>
                 <li><CalendarDays size={15} /><span><strong>1 paid leave</strong>Per month</span></li>
                 <li><Timer size={15} /><span><strong>Extra OT</strong>Not paid; approved OT offsets late time</span></li>

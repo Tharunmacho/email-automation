@@ -16385,13 +16385,80 @@ body {
 /* 11%, not 9%: "Experience" is one unbreakable word about 70px wide, and at
    9% the column was narrower than its own heading below ~1150px, so the label
    ran into "Contact". The 2% comes from the candidate column, which holds
-   ellipsised text and gives it up without losing anything. */
-.candidate-register-table th:nth-child(1) { width: 19%; }
-.candidate-register-table th:nth-child(2) { width: 17%; }
+   ellipsised text and gives it up without losing anything.
+   Remarks (18%) took the slack the other columns left: the actions column
+   held three 30px buttons in 15%, and the text columns ellipsise. */
+.candidate-register-table th:nth-child(1) { width: 16%; }
+.candidate-register-table th:nth-child(2) { width: 13%; }
 .candidate-register-table th:nth-child(3) { width: 11%; }
-.candidate-register-table th:nth-child(4) { width: 20%; }
-.candidate-register-table th:nth-child(5) { width: 18%; }
-.candidate-register-table th:nth-child(6) { width: 15%; }
+.candidate-register-table th:nth-child(4) { width: 17%; }
+.candidate-register-table th:nth-child(5) { width: 14%; }
+.candidate-register-table th:nth-child(6) { width: 18%; }
+.candidate-register-table th:nth-child(7) { width: 11%; }
+
+/* Staff remarks: three lines in the list, the rest behind "Show more". The
+   text keeps the line breaks it was typed with. */
+.candidate-remarks {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.2rem;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.candidate-remarks-text {
+  font-size: 0.8rem;
+  line-height: 1.4;
+  color: var(--text-main);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+
+.candidate-remarks-text.is-clamped {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+  line-clamp: 3;
+  overflow: hidden;
+}
+
+.candidate-remarks.is-empty {
+  font-size: 0.78rem;
+  color: var(--text-light);
+}
+
+.candidate-remarks-toggle {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--primary);
+  font: inherit;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.candidate-remarks-toggle:hover {
+  text-decoration: underline;
+}
+
+.candidate-remarks-toggle:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: 2px;
+  border-radius: 3px;
+}
+
+/* In the card view the remarks take the card's full width. */
+.ds-mini-meta .ds-mini-remarks {
+  grid-column: 1 / -1;
+}
+
+.ds-mini-meta .ds-mini-remarks dd {
+  overflow: visible;
+  white-space: normal;
+  font-weight: 500;
+}
 
 .candidate-register-table th,
 .candidate-register-table td {
@@ -16541,6 +16608,22 @@ body {
   .candidate-register-table td:last-child {
     min-height: 62px;
     border-bottom: 0;
+  }
+}
+
+/* On a narrow screen the remarks run the card's full width at its foot, after
+   the actions, so the facts above them stay in pairs. These come after both
+   breakpoints above so their border rules win. */
+@media (max-width: 900px) {
+  .candidate-register-table td.candidate-remarks-cell {
+    grid-column: 1 / -1;
+    order: 1;
+    border-right: 0;
+    border-bottom: 0;
+  }
+
+  .candidate-register-table td.is-actions {
+    border-bottom: 1px solid var(--border-main);
   }
 }
 
