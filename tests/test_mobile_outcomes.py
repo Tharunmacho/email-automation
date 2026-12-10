@@ -375,14 +375,53 @@ def test_a_callback_time_makes_any_candidate_a_task_due_at_that_time(env):
     assert all(item["staff_id"] == env["people"]["ravi"].id for item in items)
 
 
-def test_a_verdict_typed_in_the_crm_clears_the_phones_callback_time(env):
-    add_candidate(env, "c1", evaluation_status="callback", callback_at=now() + timedelta(hours=2))
+def test_a_verdict_typed_in_the_crm_keeps_the_phones_callback_time(env):
+    """A call back is its own section of the profile: a verdict saved beside it leaves it set."""
+    when = now() + timedelta(hours=2)
+    add_candidate(env, "c1", evaluation_status="callback", callback_at=when)
     app.dependency_overrides[current_user] = lambda: env["people"]["kumar"].to_public()
     response = env["client"].post("/candidates/c1/evaluate", json={"status": "shortlisted", "notes": "Spoke on WhatsApp"})
     assert response.status_code == 200, response.text
+    assert stored(env, "c1")["evaluation_status"] == "shortlisted"
+    assert stored(env, "c1")["callback_at"] is not None
+    tasks = env["client"].get("/api/mobile/tasks", headers={"X-Api-Key": token(env, "ravi")}).json()["items"]
+    assert [task["candidate_id"] for task in tasks] == ["c1"]
+
+
+def test_marking_a_call_back_done_in_the_crm_closes_it(env):
+    add_candidate(env, "c1", evaluation_status="callback", callback_at=now() + timedelta(hours=2))
+    app.dependency_overrides[current_user] = lambda: env["people"]["kumar"].to_public()
+    response = env["client"].post("/candidates/c1/callback/done", json={"note": "Spoke to him"})
+    assert response.status_code == 200, response.text
+    assert response.json()["callback"] is None
     assert stored(env, "c1")["callback_at"] is None
+    # The unanswered-call verdict it was waiting on now needs a real one.
+    assert stored(env, "c1")["evaluation_status"] == "pending"
+    assert stored(env, "c1")["callback_history"][-1]["action"] == "done"
     tasks = env["client"].get("/api/mobile/tasks", headers={"X-Api-Key": token(env, "ravi")}).json()["items"]
     assert tasks == []
+
+
+def test_a_call_back_scheduled_in_the_crm_is_a_task_on_the_phone(env):
+    add_candidate(env, "c1", evaluation_status="shortlisted")
+    app.dependency_overrides[current_user] = lambda: env["people"]["kumar"].to_public()
+    when = (now() + timedelta(days=1)).replace(microsecond=0)
+    response = env["client"].post("/candidates/c1/callback", json={"callback_at": when.isoformat(), "note": "After 6 pm"})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["callback"]["state"] == "scheduled"
+    assert body["callback"]["callback_note"] == "After 6 pm"
+    assert body["history"][0]["action"] == "scheduled"
+    assert stored(env, "c1")["evaluation_status"] == "shortlisted"  # the verdict is untouched
+    tasks = env["client"].get("/api/mobile/tasks", headers={"X-Api-Key": token(env, "ravi")}).json()["items"]
+    assert [task["candidate_id"] for task in tasks] == ["c1"]
+
+
+def test_a_call_back_time_that_has_passed_is_refused(env):
+    add_candidate(env, "c1", evaluation_status="shortlisted")
+    app.dependency_overrides[current_user] = lambda: env["people"]["kumar"].to_public()
+    response = env["client"].post("/candidates/c1/callback", json={"callback_at": (now() - timedelta(hours=3)).isoformat()})
+    assert response.status_code == 422
 
 
 def test_a_fresh_allocation_clears_the_callback_time(env):

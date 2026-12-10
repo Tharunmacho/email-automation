@@ -164,15 +164,28 @@ interface CandidateProfileScreenProps {
    * `recruitment`: who may upload is decided there, from the session.
    */
   documents?: ReactNode;
+  /**
+   * The "Call back" section (`CandidateCallback`): schedule, reschedule or close
+   * a call back, and the calls logged with this candidate's number. Built by
+   * the page, which knows who may change it.
+   */
+  callbackPanel?: ReactNode;
 }
 
 const STATUS_CHOICES: { value: EvaluationStatus; label: string }[] = [
   { value: "shortlisted", label: "Shortlisted" },
   { value: "interviewing", label: "Interviewing" },
   { value: "rejected", label: "Rejected" },
-  // Rang, no answer. A call icon in the top bar reminds the owner 24 hours on.
-  { value: "callback", label: "Callback" },
 ];
+
+/**
+ * Verdicts that are recorded but not offered as a button. "callback" is what the
+ * phone records for a call nobody picked up; scheduling a call back from the
+ * CRM is its own section of the profile now, not a verdict.
+ */
+const OTHER_VERDICT_LABELS: Record<string, string> = {
+  callback: "No answer, call back",
+};
 
 /** "follow_up_needed" → "Follow up needed", for codes with no label of their own. */
 function sentenceCase(code: string): string {
@@ -183,7 +196,11 @@ function sentenceCase(code: string): string {
 /** A stored verdict status as the reviewer chose it, not as the database spells it. */
 function verdictLabel(status?: string | null): string {
   if (!status || status === "pending") return "Pending";
-  return STATUS_CHOICES.find((choice) => choice.value === status)?.label ?? sentenceCase(status);
+  return (
+    STATUS_CHOICES.find((choice) => choice.value === status)?.label
+    ?? OTHER_VERDICT_LABELS[status]
+    ?? sentenceCase(status)
+  );
 }
 
 /**
@@ -439,6 +456,7 @@ export default function CandidateProfileScreen({
   evaluation,
   recruitment,
   documents,
+  callbackPanel,
 }: CandidateProfileScreenProps) {
 
   /**
@@ -480,7 +498,7 @@ export default function CandidateProfileScreen({
   // notes for a frame before correcting itself.
   const [score, setScore] = useState(candidate.evaluation_score ?? 0);
   const [status, setStatus] = useState<EvaluationStatus>(
-    candidate.evaluation_status && candidate.evaluation_status !== "pending"
+    candidate.evaluation_status && STATUS_CHOICES.some((choice) => choice.value === candidate.evaluation_status)
       ? candidate.evaluation_status
       : "shortlisted",
   );
@@ -677,6 +695,7 @@ export default function CandidateProfileScreen({
 
   /** Only sections that actually carry something are offered or drawn. */
   const sections = [
+    { id: "callback", label: "Call back", present: Boolean(callbackPanel) },
     { id: "details", label: "Details", present: hasDetails },
     { id: "documents", label: "CV & attachments", present: Boolean(documents) },
     { id: "job", label: "Job & preferences", present: hasJobDetails },
@@ -900,6 +919,7 @@ export default function CandidateProfileScreen({
           verdict at the bottom, directly after the evidence. */}
       <div className={reviewing ? "cprof-review" : "cprof-review is-plain"}>
         <div className="cprof-sections">
+        {callbackPanel && <div id={sectionId("callback")}>{callbackPanel}</div>}
         {recruitment}
         {hasDetails && (
           <section className="cprof-card" id={sectionId("details")}>
@@ -1451,16 +1471,15 @@ export default function CandidateProfileScreen({
                     onClick={() => setStatus(choice.value)}
                     disabled={!hasRemarks || evaluation.saving}
                   >
-                    {choice.value === "callback" && <Phone size={13} aria-hidden="true" />}
                     {choice.label}
                   </button>
                 ))}
               </div>
 
-              {status === "callback" && (
+              {candidate.evaluation_status === "callback" && (
                 <p className="eval-callback-hint">
-                  <Phone size={13} aria-hidden="true" /> The candidate did not pick up. You will be
-                  reminded from the call icon in the top bar to ring them again in 24 hours.
+                  <Phone size={13} aria-hidden="true" /> Last call went unanswered. The call back is in
+                  the <button type="button" className="eval-callback-link" onClick={() => jumpTo("callback")}>Call back</button> section.
                 </p>
               )}
 

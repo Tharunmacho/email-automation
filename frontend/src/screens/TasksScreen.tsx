@@ -16,7 +16,7 @@ import {
 } from "lucide-react";
 
 import Select from "@/components/ui/Select";
-import { listTasksAPI, type CallbackTask, type CallbackTasksResponse } from "@/lib/api";
+import { completeCallbackAPI, listTasksAPI, type CallbackTask, type CallbackTasksResponse } from "@/lib/api";
 import { formatDayLong, initialsOf } from "@/lib/format";
 
 /**
@@ -28,9 +28,10 @@ import { formatDayLong, initialsOf } from "@/lib/format";
  * owner column and the per-staff filter appear only for them rather than
  * being a second screen that would have to be kept in step with this one.
  *
- * Nothing is ticked off here. A callback is cleared by recording the next
- * verdict on the candidate, so every row's action is to open that candidate —
- * a checkbox would let the list disagree with the record it describes.
+ * A call back is closed with "Mark as called", here or in the Call back
+ * section of the candidate's profile, or by the outcome recorded on the phone
+ * after the call. Both write the candidate record itself, so the list never
+ * disagrees with the record it describes.
  */
 
 type StateKey = CallbackTask["state"];
@@ -47,6 +48,9 @@ interface TasksScreenProps {
    * screen at the moment it stops being true rather than at the next poll.
    */
   refreshNonce?: number;
+  onToast?: (message: string, type?: "success" | "error" | "info") => void;
+  /** Something changed that the rest of the app counts: the rail badge. */
+  onChanged?: () => void;
 }
 
 const STATE_META: Record<StateKey, { label: string; tone: string; blurb: string }> = {
@@ -63,12 +67,12 @@ const STATE_META: Record<StateKey, { label: string; tone: string; blurb: string 
   scheduled: {
     label: "Scheduled",
     tone: "info",
-    blurb: "Not due yet: 24 hours after the verdict, or at the time set on the phone.",
+    blurb: "Not due yet: at the time somebody picked, or 24 hours after an unanswered call.",
   },
 };
 
 const FILTERS: { id: "all" | StateKey; label: string }[] = [
-  { id: "all", label: "All tasks" },
+  { id: "all", label: "All callbacks" },
   { id: "overdue", label: "Overdue" },
   { id: "due", label: "Due now" },
   { id: "scheduled", label: "Scheduled" },
@@ -102,6 +106,8 @@ export default function TasksScreen({
   onOpenCandidate,
   refreshMs = 60_000,
   refreshNonce = 0,
+  onToast,
+  onChanged,
 }: TasksScreenProps) {
   const [data, setData] = useState<CallbackTasksResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -112,6 +118,8 @@ export default function TasksScreen({
   const [readAt, setReadAt] = useState(() => Date.now());
   const [owner, setOwner] = useState("ALL");
   const [query, setQuery] = useState("");
+  /** The candidate whose call back is being closed, while the request is out. */
+  const [closing, setClosing] = useState<string | null>(null);
 
   /**
    * Bumped to ask for a fresh read. The fetch lives in an effect keyed on this
@@ -135,7 +143,7 @@ export default function TasksScreen({
       })
       .catch((reason: unknown) => {
         if (cancelled) return;
-        setError(reason instanceof Error ? reason.message : "Could not load tasks.");
+        setError(reason instanceof Error ? reason.message : "Could not load callbacks.");
       })
       .finally(() => {
         if (cancelled) return;
@@ -204,13 +212,27 @@ export default function TasksScreen({
 
   const counts = data?.counts ?? { total: 0, overdue: 0, due: 0, scheduled: 0 };
 
+  const markCalled = async (task: CallbackTask) => {
+    setClosing(task.candidate_id);
+    try {
+      await completeCallbackAPI(task.candidate_id);
+      onToast?.(`Call back with ${task.candidate_name} marked as done.`, "success");
+      onChanged?.();
+      reload();
+    } catch (reason) {
+      onToast?.(reason instanceof Error ? reason.message : "Could not close the call back.", "error");
+    } finally {
+      setClosing(null);
+    }
+  };
+
   if (loading) {
     return (
       <div className="ds-page">
         <div className="ds-empty-state">
           <Loader2 size={28} className="icon-spin" />
-          <h3>Loading tasks</h3>
-          <p>Reading the callbacks outstanding on your candidates.</p>
+          <h3>Loading callbacks</h3>
+          <p>Reading the call backs outstanding on your candidates.</p>
         </div>
       </div>
     );
@@ -223,7 +245,7 @@ export default function TasksScreen({
       <div className="ds-page tasks-page">
         <section className="db-card db-feedback is-error" role="alert">
           <span className="db-feedback-icon"><TriangleAlert size={20} /></span>
-          <div><strong>Could not load tasks</strong><span>{error}</span></div>
+          <div><strong>Could not load callbacks</strong><span>{error}</span></div>
           <button type="button" className="db-btn" onClick={reload} disabled={refreshing}>
             {refreshing ? <Loader2 size={14} className="icon-spin" /> : <RefreshCw size={14} />} Try again
           </button>
@@ -237,7 +259,7 @@ export default function TasksScreen({
       {error && <div className="cscreen-error" role="alert">{error}</div>}
 
       {/* ── The four readings, which are also the filter ───────────────── */}
-      <div className="ds-stats" role="tablist" aria-label="Filter tasks by state">
+      <div className="ds-stats" role="tablist" aria-label="Filter callbacks by state">
         {FILTERS.map(({ id, label }) => {
           const value = id === "all" ? counts.total : counts[id];
           const alert = id === "overdue" && counts.overdue > 0;
@@ -276,10 +298,10 @@ export default function TasksScreen({
         <div className="ds-panel-head is-split">
           <div>
             <h2 className="ds-panel-title">
-              {FILTERS.find((entry) => entry.id === filter)?.label ?? "All tasks"}
+              {FILTERS.find((entry) => entry.id === filter)?.label ?? "All callbacks"}
             </h2>
             <p className="ds-panel-sub">
-              A callback clears when the next verdict is recorded on the candidate, in the CRM or from the phone.
+              Mark one as called once you have spoken to the candidate. Open a candidate to reschedule.
               {refreshing && " Refreshing…"}
             </p>
           </div>
@@ -291,8 +313,8 @@ export default function TasksScreen({
                 type="search"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
-                placeholder="Search name, phone or remark"
-                aria-label="Search tasks"
+                placeholder="Search name, phone or note"
+                aria-label="Search callbacks"
               />
             </label>
             {isAdminView && owners.length > 0 && (
@@ -301,11 +323,11 @@ export default function TasksScreen({
                 size="sm"
                 value={owner}
                 options={[
-                  { value: "ALL", label: "All staff", hint: `${items.length} task${items.length === 1 ? "" : "s"}` },
+                  { value: "ALL", label: "All staff", hint: `${items.length} callback${items.length === 1 ? "" : "s"}` },
                   ...owners.map((row) => ({
                     value: row.id,
                     label: row.name,
-                    hint: `${row.total} task${row.total === 1 ? "" : "s"}${row.overdue > 0 ? ` · ${row.overdue} overdue` : ""}`,
+                    hint: `${row.total} callback${row.total === 1 ? "" : "s"}${row.overdue > 0 ? ` · ${row.overdue} overdue` : ""}`,
                   })),
                 ]}
                 onChange={setOwner}
@@ -330,7 +352,7 @@ export default function TasksScreen({
             <h3>{items.length === 0 ? "No callbacks outstanding" : "Nothing in this view"}</h3>
             <p>
               {items.length === 0
-                ? "A task appears here when a candidate is marked for a callback, or a call-back time is set on the phone."
+                ? "A candidate appears here when a call back is scheduled on their profile or the phone, or a call to them goes unanswered."
                 : "Clear the search or pick a different state to see the rest."}
             </p>
           </div>
@@ -341,7 +363,7 @@ export default function TasksScreen({
                 <tr>
                   <th>Candidate</th>
                   <th>Contact</th>
-                  <th>Why it is open</th>
+                  <th>Note</th>
                   <th>Due</th>
                   <th>State</th>
                   {isAdminView && <th>Owner</th>}
@@ -399,10 +421,12 @@ export default function TasksScreen({
                       </td>
 
                       <td className="is-wrap">
-                        {task.remarks ? (
-                          <span className="tasks-remark" title={task.remarks}>{task.remarks}</span>
+                        {task.callback_note || task.remarks ? (
+                          <span className="tasks-remark" title={task.callback_note || task.remarks}>
+                            {task.callback_note || task.remarks}
+                          </span>
                         ) : (
-                          <span className="ds-quiet">No remark was left</span>
+                          <span className="ds-quiet">No note was left</span>
                         )}
                       </td>
 
@@ -413,7 +437,11 @@ export default function TasksScreen({
                         </span>
                         <small className="tasks-sub">
                           {task.due_at
-                            ? `${dueWhen(task.due_at)}${task.callback_at ? " · set on the phone" : ""}`
+                            ? `${dueWhen(task.due_at)}${
+                                task.callback_at
+                                  ? task.callback_set_by_name ? ` · set by ${task.callback_set_by_name}` : " · set on the phone"
+                                  : " · after an unanswered call"
+                              }`
                             : "No timestamp"}
                         </small>
                       </td>
@@ -440,6 +468,16 @@ export default function TasksScreen({
 
                       <td className="is-actions" onClick={(event) => event.stopPropagation()}>
                         <div className="ds-acts">
+                          <button
+                            type="button"
+                            className="ds-act"
+                            title={`Mark the call back with ${task.candidate_name} as done`}
+                            aria-label={`Mark the call back with ${task.candidate_name} as done`}
+                            onClick={() => void markCalled(task)}
+                            disabled={closing !== null}
+                          >
+                            {closing === task.candidate_id ? <Loader2 size={14} className="icon-spin" /> : <CheckCircle2 size={14} />}
+                          </button>
                           {onOpenCandidate && (
                             <button
                               type="button"

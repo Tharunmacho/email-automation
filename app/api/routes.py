@@ -3864,6 +3864,9 @@ def evaluate_candidate(
         score=payload.score,
         notes=remarks,
         actor=user,
+        # A call back is its own section of the profile now; a verdict saved
+        # beside it must not cancel it.
+        keep_callback=True,
     )
     if not record:
         raise HTTPException(status_code=404, detail="Candidate not found")
@@ -4055,6 +4058,173 @@ def list_tasks(user: dict = Depends(require_page("tasks"))) -> dict:
     }
 
 
+# --------------------------------------------------------------------------- #
+#  Call backs, scheduled and closed from the CRM
+# --------------------------------------------------------------------------- #
+#: A call-back time this far in the past is still taken: a browser clock a few
+#: minutes slow should not refuse "call them now".
+CALLBACK_PAST_GRACE = 10  # minutes
+CALLBACK_MAX_AHEAD_DAYS = 365
+#: How many of a candidate's calls the profile lists.
+CANDIDATE_CALLS_LIMIT = 50
+
+
+class CallbackScheduleRequest(BaseModel):
+    callback_at: datetime
+    note: str = Field(default="", max_length=500)
+
+
+class CallbackDoneRequest(BaseModel):
+    note: str = Field(default="", max_length=500)
+
+
+def _callback_entry(action: str, user: dict, *, callback_at: datetime | None = None, note: str = "") -> dict:
+    from app.core.models import utcnow
+
+    return {
+        "action": action,
+        "at": utcnow(),
+        "by": user.get("id"),
+        "by_name": user.get("name") or user.get("email") or "",
+        "callback_at": callback_at,
+        "note": note,
+    }
+
+
+def _callback_view(candidate_id: str) -> dict:
+    """The candidate's call back as the profile shows it: the open task or None, and what happened before."""
+    from app.core.models import utcnow
+    from app.db.repository import _id_filter, _scoped
+
+    row = repo()._coll.find_one(
+        _id_filter(candidate_id), {**CALLBACK_TASK_FIELDS, "callback_history": 1},
+    ) or {}
+    history = [
+        {**entry, "at": _aware_utc(entry.get("at")), "callback_at": _aware_utc(entry.get("callback_at"))}
+        for entry in reversed(row.get("callback_history") or [])
+    ][:20]
+    return {
+        "callback": callback_task_item(row, utcnow()) if row and is_callback_task(row) else None,
+        "history": history,
+    }
+
+
+@app.post("/candidates/{candidate_id}/callback")
+def schedule_callback(
+    candidate_id: str, payload: CallbackScheduleRequest, user: dict = Depends(require_page("candidates")),
+) -> dict:
+    """Set, or move, the time to ring this candidate again.
+
+    Independent of the verdict: a shortlisted candidate can still need a call
+    on Friday. Staff schedule call backs on their own candidates; admins and
+    managers on anyone's. The reminder (`/callbacks/due`) and the Callbacks
+    page (`/tasks`) read the same `callback_at`.
+    """
+    from datetime import timedelta
+
+    from app.core.models import utcnow
+    from app.db.repository import _id_filter, _scoped
+
+    _owned_or_404(candidate_id, user)
+    now = utcnow()
+    when = payload.callback_at
+    if when.tzinfo is None or when.utcoffset() is None:
+        raise HTTPException(status_code=422, detail="callback_at must include a timezone")
+    when = when.astimezone(timezone.utc)
+    if when < now - timedelta(minutes=CALLBACK_PAST_GRACE):
+        raise HTTPException(status_code=422, detail="Choose a call-back time that has not passed.")
+    if when > now + timedelta(days=CALLBACK_MAX_AHEAD_DAYS):
+        raise HTTPException(status_code=422, detail="Choose a call-back time within the next year.")
+    note = payload.note.strip()
+    name = user.get("name") or user.get("email") or ""
+    repo()._coll.update_one(
+        _scoped(_id_filter(candidate_id), _staff_scope(user)),
+        {
+            "$set": {
+                "callback_at": when,
+                "callback_note": note,
+                "callback_set_by": user.get("id"),
+                "callback_set_by_name": name,
+                "callback_set_at": now,
+                "updated_at": now,
+            },
+            "$push": {"callback_history": _callback_entry("scheduled", user, callback_at=when, note=note)},
+        },
+    )
+    return _callback_view(candidate_id)
+
+
+@app.post("/candidates/{candidate_id}/callback/done")
+def complete_callback(
+    candidate_id: str, payload: CallbackDoneRequest, user: dict = Depends(require_page("candidates")),
+) -> dict:
+    """The candidate was called back: close the call back.
+
+    Clears the call-back time, and a "callback" verdict the phone recorded for
+    an unanswered call goes back to "pending": the call it was waiting for has
+    been made, and the profile now needs a real verdict. Every other verdict
+    is left exactly as it was.
+    """
+    from app.core.models import utcnow
+    from app.db.repository import _id_filter, _scoped
+
+    record = _owned_or_404(candidate_id, user)
+    now = utcnow()
+    updates: dict = {"callback_at": None, "callback_note": None, "updated_at": now}
+    if record.evaluation_status == "callback":
+        updates["evaluation_status"] = "pending"
+    repo()._coll.update_one(
+        _scoped(_id_filter(candidate_id), _staff_scope(user)),
+        {"$set": updates, "$push": {"callback_history": _callback_entry("done", user, note=payload.note.strip())}},
+    )
+    return _callback_view(candidate_id)
+
+
+@app.get("/candidates/{candidate_id}/calls")
+def candidate_calls(candidate_id: str, user: dict = Depends(require_page("candidates"))) -> dict:
+    """This candidate's call back, and the calls the team's phones logged with their numbers.
+
+    Calls follow the CRM's rule for reading calls (`mobile_calls._visible_user_ids`):
+    an administrator sees everyone's, a manager their branch's, a recruiter
+    their own. Recordings play only where that rule allows.
+    """
+    from app import mobile_calls
+    from app.call_analytics import STATUS_LABELS, _outcome_label, status_of
+
+    record = _readable_or_404(candidate_id, user)
+    profile = record.profile
+    numbers = sorted({
+        key for key in (
+            normalize_phone(value)
+            for value in [profile.phone, profile.phone_e164, *(profile.phone_numbers or [])]
+        ) if key
+    })
+    calls: list[dict] = []
+    if numbers:
+        query: dict = {"phone_normalized": {"$in": numbers}}
+        visible = mobile_calls._visible_user_ids(user)
+        if visible is not None:
+            query["user_id"] = {"$in": sorted(visible)}
+        rows = mobile_calls._calls().find(query, {"recording.key": 0}).sort("started_at", -1).limit(CANDIDATE_CALLS_LIMIT)
+        for row in rows:
+            status = status_of(row)
+            calls.append({
+                "id": row["_id"],
+                "started_at": _aware_utc(row.get("started_at")),
+                "direction": row.get("direction") or "unknown",
+                "status": status,
+                "status_label": STATUS_LABELS[status],
+                "duration_sec": max(0, int(row.get("duration_sec") or 0)),
+                "user_id": row.get("user_id"),
+                "user_name": row.get("user_name") or "",
+                "outcome": row.get("disposition") or None,
+                "outcome_label": _outcome_label(row["disposition"]) if row.get("disposition") else None,
+                "notes": row.get("notes") or None,
+                "has_recording": bool(row.get("recording")),
+            })
+    return {**_callback_view(candidate_id), "calls": calls, "numbers": len(numbers)}
+
+
 #: The fields a task row is built from (`callback_task_item`).
 CALLBACK_TASK_FIELDS = {
     "profile.full_name": 1,
@@ -4068,6 +4238,9 @@ CALLBACK_TASK_FIELDS = {
     "evaluation_notes": 1,
     "evaluation_score": 1,
     "callback_at": 1,
+    "callback_note": 1,
+    "callback_set_by_name": 1,
+    "callback_set_at": 1,
     "assigned_staff_id": 1,
     "assigned_staff_name": 1,
 }
@@ -4098,8 +4271,15 @@ def callback_task_item(row: dict, now: datetime) -> dict:
         "remarks": row.get("evaluation_notes") or "",
         "score": row.get("evaluation_score"),
         "marked_at": marked_at,
-        # Set when the recruiter picked the time on their phone; due_at follows it.
+        # Set when the recruiter picked the time on their phone or in the CRM;
+        # due_at follows it.
         "callback_at": callback_at,
+        "callback_note": row.get("callback_note") or "",
+        "callback_set_by_name": row.get("callback_set_by_name") or "",
+        "callback_set_at": _aware_utc(row.get("callback_set_at")),
+        # "callback" when the call back is a no-answer verdict rather than a time
+        # somebody picked: closing it then sends the verdict back to pending.
+        "evaluation_status": row.get("evaluation_status") or "pending",
         "due_at": due_at,
         "overdue_at": overdue_at,
         "state": _callback_state(due_at, overdue_at, now),
@@ -5931,14 +6111,15 @@ def delete_government_holiday(holiday_id: str, admin: dict = Depends(require_adm
 @app.get("/users")
 def list_users(_user: dict = Depends(require_page("users"))) -> dict:
     """Every account, and the pages each one reaches."""
-    from app.db.users import PAGES
+    from app.db.users import ADMIN_ONLY_PAGES, PAGES
 
     return {
         "items": [with_branch(u, u.to_public()) for u in users.list_all()],
         "branches": _branch_names(),
         # The vocabulary the permission screen renders its checkboxes from, so a
         # page added to the system appears there without a frontend release.
-        "pages": list(PAGES),
+        # Admin-only pages are left out: nobody else can be given them.
+        "pages": [page for page in PAGES if page not in ADMIN_ONLY_PAGES],
         "actions": list(ACTION_PERMISSIONS),
     }
 
@@ -6067,6 +6248,7 @@ from app.mobile_calls import router as mobile_calls_router
 from app.mobile_desk import router as mobile_desk_router
 from app.mobile_pairing import router as mobile_pairing_router
 from app.mobile_team import router as mobile_team_router
+from app.call_analytics import router as call_analytics_router
 
 app.include_router(attendance_router)
 # Candidate matching lives under /job-orders/{id}/matching/... and needs the
@@ -6082,6 +6264,8 @@ app.include_router(mobile_calls_router)
 app.include_router(mobile_pairing_router)
 app.include_router(mobile_desk_router)
 app.include_router(mobile_team_router)
+# The administrator's Call Tracking page, read from the same uploads.
+app.include_router(call_analytics_router)
 
 
 # Serve the static files from the Next.js export, when the build produced any.

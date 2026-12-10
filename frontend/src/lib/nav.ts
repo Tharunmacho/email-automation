@@ -21,10 +21,11 @@ import {
   Handshake,
   CalendarCheck2,
   Banknote,
-  ListChecks,
   LayoutDashboard,
   Route,
   FilePlus2,
+  Headset,
+  PhoneCall,
   Settings as SettingsIcon,
   ShieldCheck,
   UserCheck,
@@ -48,6 +49,7 @@ export const NAV_IDS = [
   "b2b-enquiries",
   "data-management",
   "users",
+  "call-tracking",
   "settings",
 ] as const;
 
@@ -121,16 +123,9 @@ export const NAV_GROUPS: NavGroup[] = [
       { id: "candidates", label: "All Candidates", icon: Users, roles: ["admin", "manager", "finance_manager", "staff"] },
       { id: "candidate-entry", label: "Candidate Entry", icon: FilePlus2, roles: ["admin", "manager", "finance_manager", "staff"] },
       { id: "assigned-candidates", label: "Assigned Candidates", icon: UserCheck, roles: ["admin", "manager", "finance_manager", "staff"] },
-    ],
-  },
-  {
-    // Its own group rather than a fourth row under Candidates: this is not
-    // another way of listing people, it is the work outstanding on them, and
-    // both roles open it with a different question — "what do I owe today?"
-    // and "who is sitting on what?".
-    label: "Tasks",
-    items: [
-      { id: "tasks", label: "Tasks", icon: ListChecks, roles: ["admin", "manager", "finance_manager", "staff"] },
+      // The candidates waiting for a call back. Its id stays "tasks", the page
+      // permission it has always been granted under, so nobody loses it.
+      { id: "tasks", label: "Callbacks", icon: PhoneCall, roles: ["admin", "manager", "finance_manager", "staff"] },
     ],
   },
   {
@@ -141,6 +136,9 @@ export const NAV_GROUPS: NavGroup[] = [
       { id: "staff", label: "Staff Directory", icon: ShieldCheck, roles: ["admin", "manager", "finance_manager"] },
       { id: "attendance", label: "Attendance", icon: CalendarCheck2, roles: ["admin", "manager", "finance_manager", "staff"] },
       { id: "payroll", label: "Payroll", icon: Banknote, roles: ["admin", "manager", "finance_manager", "staff"] },
+      // Every recruiter's calls side by side: the Super Admin's alone, and
+      // never grantable (`ADMIN_ONLY_PAGES` in app/db/users.py).
+      { id: "call-tracking", label: "Call Tracking", icon: Headset, roles: ["admin"] },
     ],
   },
   {
@@ -295,10 +293,15 @@ export const NAV_META: Record<NavId, { eyebrow: string; title: string; subtitle:
     subtitle: "Account details and configured communication channels.",
   },
   tasks: {
-    eyebrow: "Tasks",
-    title: "Tasks",
+    eyebrow: "Candidates",
+    title: "Callbacks",
     subtitle:
-      "Candidates marked for a callback — due after 24 hours, overdue after 48.",
+      "Every candidate waiting for a call back — when it is due, who owes it, and what was said.",
+  },
+  "call-tracking": {
+    eyebrow: "Staff Management",
+    title: "Call Tracking",
+    subtitle: "Every call your team's phones logged: who picked up, who didn't, and what came of it.",
   },
   "candidate-entry": {
     eyebrow: "Candidates",

@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import dynamic from "next/dynamic";
 import { usePathname } from "next/navigation";
 import { AlertTriangle } from "lucide-react";
 
@@ -24,8 +25,12 @@ import AdminStaffManagement from "@/screens/AdminStaffManagement";
 import StaffDashboard from "@/screens/StaffDashboard";
 import AttendanceScreen from "@/screens/AttendanceScreen";
 import PayrollScreen from "@/screens/PayrollScreen";
+// Only a Super Admin ever opens Call Tracking, so its charts load on demand
+// instead of riding in everyone's first download.
+const CallTrackingScreen = dynamic(() => import("@/screens/CallTrackingScreen"), { ssr: false });
 import RecruitmentPanel from "@/components/RecruitmentPanel";
 import CandidateDocuments from "@/components/CandidateDocuments";
+import CandidateCallback from "@/components/CandidateCallback";
 import { ConfirmHost } from "@/components/ui/ConfirmDialog";
 import Toast, { type ToastState, type ToastType } from "@/components/Toast";
 import { useModalFocus } from "@/components/ui/useModalFocus";
@@ -1221,7 +1226,7 @@ export default function Home() {
   // controls.
   const ownsItsHeader =
     !screen &&
-    ["overview", "candidates", "assigned-candidates", "candidate-entry", "attendance", "payroll", "staff", "users", "data-management", "mapping-candidates"].includes(
+    ["overview", "candidates", "assigned-candidates", "candidate-entry", "attendance", "payroll", "staff", "users", "data-management", "mapping-candidates", "call-tracking"].includes(
       currentTab,
     );
 
@@ -1347,6 +1352,23 @@ export default function Home() {
                     void handleSaveEvaluation(screenCandidate.id, verdict, advance, complete),
                 } : undefined}
                 documents={documentsPanel}
+                // The calls endpoint is a Candidates-page read; a reader who
+                // came in through a job order without that page sees no panel.
+                callbackPanel={canReadCandidates ? (
+                  <CandidateCallback
+                    candidateId={screenCandidate.id}
+                    candidateName={candidateNameOf(screenCandidate)}
+                    phone={screenCandidate.profile?.phone}
+                    canEdit={canReviewCandidate}
+                    onToast={showToast}
+                    onChanged={() => {
+                      // A closed no-answer call back sends the verdict back to
+                      // pending, and the Callbacks count moves either way.
+                      setTaskNonce((nonce) => nonce + 1);
+                      handleRecruitmentChanged();
+                    }}
+                  />
+                ) : undefined}
                 recruitment={
                   <RecruitmentPanel
                     candidate={screenCandidate}
@@ -1515,6 +1537,11 @@ export default function Home() {
                   <TasksScreen
                     refreshNonce={taskNonce}
                     onOpenCandidate={canReadCandidates ? handleOpenCandidateById : undefined}
+                    onToast={showToast}
+                    onChanged={() => {
+                      setTaskNonce((nonce) => nonce + 1);
+                      void refreshCandidates();
+                    }}
                   />
                 )}
 
@@ -1523,6 +1550,10 @@ export default function Home() {
                 )}
 
                 {currentTab === "payroll" && <PayrollScreen user={user} onToast={showToast} />}
+
+                {currentTab === "call-tracking" && user.role === "admin" && (
+                  <CallTrackingScreen onOpenCandidate={canReadCandidates ? handleOpenCandidateById : undefined} />
+                )}
 
                 {currentTab === "settings" && (
                   <SettingsScreen user={user} onSignOut={handleSignOut} />
