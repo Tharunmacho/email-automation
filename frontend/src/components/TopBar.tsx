@@ -246,7 +246,7 @@ export default function TopBar({
           </div>
         )}
 
-        <LinkPhoneButton userId={user.id} />
+        <LinkPhoneButton userId={user.id} isAdmin={user.role === "admin"} />
         <CallbackReminder
           nonce={realtimeNonce}
           onOpenCandidate={onOpenCandidate}

@@ -22607,6 +22607,44 @@ a.payroll-expand-btn { text-decoration: none; }
   gap: 0.75rem;
 }
 
+/* The app's own download QR, under "Link phone" (components/PhoneAppQr.tsx). */
+.phone-app-download {
+  margin-top: 0.5rem;
+}
+
+.phone-app-toggle svg.is-flipped {
+  transform: rotate(180deg);
+}
+
+.phone-app-body {
+  margin-top: 0.5rem;
+}
+
+.phone-app-steps {
+  flex: 1 1 14rem;
+  min-width: 0;
+}
+
+.phone-app-steps p {
+  margin: 0 0 0.5rem;
+}
+
+.phone-app-steps a {
+  color: var(--primary);
+  overflow-wrap: anywhere;
+}
+
+.phone-app-current {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--text-main);
+}
+
+.phone-app-notice {
+  margin: 0.75rem 0 0;
+}
+
 @media (max-width: 760px) {
   .topbar-link-phone { width: 36px; padding: 0; justify-content: center; }
   .topbar-link-phone span { display: none; }
