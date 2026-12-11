@@ -378,6 +378,109 @@
   cursor: default;
 }
 
+/* ── One number's chats ──────────────────────────────────────────────────── */
+/* An account that reads several numbers gets a section for each. The heading
+ * stays at the top of the list while its own chats scroll beneath it, and it is
+ * all that is left of a section that has been folded away. */
+.sectionHead {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  margin: 0;
+  /* Solid under the tint, which is see-through in the dark theme. */
+  background: var(--bg-card);
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  letter-spacing: normal;
+}
+
+.sectionBar {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  width: 100%;
+  min-height: 2.1rem;
+  padding: 0.35rem 0.9rem 0.35rem 0.6rem;
+  border: none;
+  border-bottom: 1px solid var(--border-main);
+  background: var(--tint-2);
+  color: var(--text-main);
+  font: inherit;
+  text-align: left;
+}
+
+/* A search keeps every section open, so there is no arrow to stand clear of. */
+span.sectionBar {
+  padding-left: 0.9rem;
+}
+
+button.sectionBar {
+  cursor: pointer;
+}
+
+button.sectionBar:hover {
+  background: var(--tint-3);
+}
+
+button.sectionBar:focus-visible {
+  outline: 2px solid var(--primary);
+  outline-offset: -2px;
+}
+
+.sectionBar > svg {
+  flex: none;
+  color: var(--text-muted);
+}
+
+.sectionName {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 0.82rem;
+  font-weight: 700;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sectionPhone {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-muted);
+  font-size: 0.72rem;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sectionEnd {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-left: auto;
+}
+
+.sectionState {
+  color: var(--warning-ink);
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.sectionNote {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  margin: 0;
+  padding: 0.65rem 0.9rem;
+  border-bottom: 1px solid var(--border-blue-faint);
+  color: var(--text-muted);
+  font-size: 0.78rem;
+  line-height: 1.45;
+}
+
 /* ── Conversation ────────────────────────────────────────────────────────── */
 .threadPane {
   display: flex;

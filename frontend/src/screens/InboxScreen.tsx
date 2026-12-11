@@ -12,12 +12,18 @@
  * Which numbers an account sees is the server's decision. An administrator
  * sees them all and manages them from "Numbers"; everyone else sees the ones
  * they own or were given.
+ *
+ * An account that reads several numbers gets the chat list in sections, one per
+ * number. Each section is read and lengthened on its own, so a busy line cannot
+ * push a quiet one out of the list, and it folds away under its heading.
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowUpRight,
+  ChevronDown,
   ChevronLeft,
+  ChevronRight,
   Loader2,
   MessagesSquare,
   PanelRight,
@@ -64,7 +70,37 @@ interface InboxScreenProps {
 }
 
 const ALL_NUMBERS = "__all__";
+/** One read of a list that is a single number's, and what "Show more chats" adds to it. */
 const PAGE_SIZE = 40;
+/** What each number's section opens with when several numbers share the list. */
+const SECTION_SIZE = 10;
+/** What "Show more chats" adds to a section. */
+const SECTION_MORE = 20;
+/** The most the server hands over in one read. */
+const MAX_PAGE = 100;
+/** Where the folded sections are remembered between visits. */
+const FOLDED_KEY = "ats_inbox_folded";
+
+/** One number's part of the chat list. */
+interface NumberChats {
+  items: InboxChat[];
+  hasMore: boolean;
+  loadingMore: boolean;
+  /** Why the last read of this number failed, when it did. */
+  error: string;
+}
+
+const NO_CHATS: NumberChats = { items: [], hasMore: false, loadingMore: false, error: "" };
+
+function readFolded(): Set<string> {
+  try {
+    const saved: unknown = JSON.parse(window.localStorage.getItem(FOLDED_KEY) ?? "[]");
+    return new Set(Array.isArray(saved) ? saved.filter((id): id is string => typeof id === "string") : []);
+  } catch {
+    // Unreadable, or storage is switched off: every section starts open.
+    return new Set();
+  }
+}
 
 const VIEWS: { id: InboxView; label: string }[] = [
   { id: "all", label: "All" },
@@ -131,12 +167,13 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
   /** `query`, once the typing has paused. */
   const [search, setSearch] = useState("");
 
-  const [chats, setChats] = useState<InboxChat[]>([]);
-  const [hasMore, setHasMore] = useState(false);
+  /** The chats on screen, by the number they are on. */
+  const [lists, setLists] = useState<Record<string, NumberChats>>({});
   const [chatsLoading, setChatsLoading] = useState(true);
-  const [loadingMore, setLoadingMore] = useState(false);
   const [chatsError, setChatsError] = useState("");
   const [chatsKey, setChatsKey] = useState(0);
+  /** The numbers whose sections are folded away. */
+  const [folded, setFolded] = useState(readFolded);
 
   const [selected, setSelected] = useState<InboxChat | null>(null);
   const [busy, setBusy] = useState(false);
@@ -147,11 +184,39 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
   const [now, setNow] = useState(() => Date.now());
 
   const selectedId = selected?.id ?? null;
+
+  const live = useMemo(() => numbers.filter((number) => number.status !== "removed"), [numbers]);
+  /** The number the list is narrowed to, unless that number has gone since it was chosen. */
+  const activeNumber = live.some((number) => number.id === numberFilter) ? numberFilter : ALL_NUMBERS;
+  /** Several numbers share the list, so each gets a section of its own. */
+  const grouped = activeNumber === ALL_NUMBERS && live.length > 1;
+  /**
+   * The numbers whose chats are read, in the order their sections appear: the
+   * reader's own phone first, then the rest by name (the server's order). For an
+   * administrator a removed number is among them, last: its chats stay readable
+   * until somebody deletes them.
+   */
+  const shown = useMemo(() => {
+    if (activeNumber !== ALL_NUMBERS) return numbers.filter((number) => number.id === activeNumber);
+    const place = (number: InboxNumber) =>
+      number.status === "removed" ? 2 : number.owner_user_id === user.id ? 0 : 1;
+    return [...numbers].sort((a, b) => place(a) - place(b));
+  }, [activeNumber, numbers, user.id]);
+  /** As text, so that reading the numbers again does not read every chat again. */
+  const shownIds = shown.map((number) => number.id).join(",");
+
   /** What the live handler compares against, without resubscribing on every keystroke. */
   const filters = useRef<Filters>({ number: ALL_NUMBERS, view: "all", search: "", selectedId: null, userId: user.id });
   useEffect(() => {
-    filters.current = { number: numberFilter, view, search, selectedId, userId: user.id };
-  }, [numberFilter, view, search, selectedId, user.id]);
+    filters.current = { number: activeNumber, view, search, selectedId, userId: user.id };
+  }, [activeNumber, view, search, selectedId, user.id]);
+  /** The lists as they stand, for the code that must not start over each time they change. */
+  const held = useRef(lists);
+  useEffect(() => {
+    held.current = lists;
+  }, [lists]);
+  /** The question the lists on screen answer. Asking it again keeps their length. */
+  const answered = useRef("");
 
   // ---- what this deployment can do, and the numbers ---------------------- //
   useEffect(() => {
@@ -201,24 +266,51 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
     return () => window.clearTimeout(timer);
   }, [query]);
 
+  // Each number is read on its own, so that every one of them has its newest
+  // chats on screen however busy the others are.
   useEffect(() => {
+    if (!shownIds) return;
     let cancelled = false;
-    listInboxChats({
-      number: numberFilter === ALL_NUMBERS ? undefined : numberFilter,
-      view,
-      q: search,
-      limit: PAGE_SIZE,
-    })
-      .then((page) => {
+    const question = `${shownIds}|${grouped}|${view}|${search}`;
+    const again = answered.current === question;
+    const size = grouped ? SECTION_SIZE : PAGE_SIZE;
+    Promise.all(
+      shownIds.split(",").map((id) =>
+        listInboxChats({
+          number: id,
+          view,
+          q: search,
+          // The same question asked again brings back as many as were showing,
+          // so that a refresh does not undo "Show more chats".
+          limit: Math.min(MAX_PAGE, Math.max(size, again ? (held.current[id]?.items.length ?? 0) : 0)),
+        }).then(
+          (page) => ({ id, page, error: "" }),
+          (reason: unknown) => ({
+            id,
+            page: null,
+            error: reason instanceof Error ? reason.message : "Could not load the chats.",
+          }),
+        ),
+      ),
+    )
+      .then((results) => {
         if (cancelled) return;
-        setChats(page.items);
-        setHasMore(page.has_more);
-        setChatsError("");
+        answered.current = question;
+        setLists((current) => {
+          const next: Record<string, NumberChats> = {};
+          for (const { id, page, error } of results) {
+            next[id] = page
+              ? { items: page.items, hasMore: page.has_more, loadingMore: false, error: "" }
+              : // What was showing stays, and says that it is not fresh.
+                { ...((again && current[id]) || NO_CHATS), loadingMore: false, error };
+          }
+          return next;
+        });
+        const failed = results.filter((row) => !row.page);
+        setChatsError(failed.length === results.length ? failed[0].error : "");
         // The open chat may have changed while this screen was not listening.
-        setSelected((current) => page.items.find((row) => row.id === current?.id) ?? current);
-      })
-      .catch((reason: unknown) => {
-        if (!cancelled) setChatsError(reason instanceof Error ? reason.message : "Could not load the chats.");
+        const fresh = results.flatMap((row) => row.page?.items ?? []);
+        setSelected((current) => fresh.find((row) => row.id === current?.id) ?? current);
       })
       .finally(() => {
         if (!cancelled) setChatsLoading(false);
@@ -226,51 +318,77 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
     return () => {
       cancelled = true;
     };
-  }, [numberFilter, view, search, chatsKey]);
+  }, [grouped, search, shownIds, view, chatsKey]);
 
-  const loadMore = useCallback(() => {
-    const last = chats[chats.length - 1];
-    if (!last?.last_message_at || loadingMore) return;
-    setLoadingMore(true);
-    listInboxChats({
-      number: numberFilter === ALL_NUMBERS ? undefined : numberFilter,
-      view,
-      q: search,
-      before: last.last_message_at,
-      limit: PAGE_SIZE,
-    })
-      .then((page) => {
-        setChats((current) => {
-          const held = new Set(current.map((row) => row.id));
-          return [...current, ...page.items.filter((row) => !held.has(row.id))];
+  const loadMore = useCallback(
+    (numberId: string) => {
+      const list = held.current[numberId];
+      const last = list?.items[list.items.length - 1];
+      if (!list || list.loadingMore || !last?.last_message_at) return;
+      const busy = (on: boolean) =>
+        setLists((all) => (all[numberId] ? { ...all, [numberId]: { ...all[numberId], loadingMore: on } } : all));
+      busy(true);
+      listInboxChats({
+        number: numberId,
+        view,
+        q: search,
+        before: last.last_message_at,
+        limit: grouped ? SECTION_MORE : PAGE_SIZE,
+      })
+        .then((page) => {
+          // The list has been asked something else since: these would be the wrong chats.
+          if (filters.current.view !== view || filters.current.search !== search) return;
+          setLists((all) => {
+            const now = all[numberId];
+            if (!now) return all;
+            const have = new Set(now.items.map((row) => row.id));
+            return {
+              ...all,
+              [numberId]: {
+                ...now,
+                items: [...now.items, ...page.items.filter((row) => !have.has(row.id))],
+                hasMore: page.has_more,
+                loadingMore: false,
+              },
+            };
+          });
+        })
+        .catch((reason: unknown) => {
+          onToast(reason instanceof Error ? reason.message : "Could not load more chats.", "error");
+          busy(false);
         });
-        setHasMore(page.has_more);
-      })
-      .catch((reason: unknown) => {
-        onToast(reason instanceof Error ? reason.message : "Could not load more chats.", "error");
-      })
-      .finally(() => setLoadingMore(false));
-  }, [chats, loadingMore, numberFilter, onToast, search, view]);
+    },
+    [grouped, onToast, search, view],
+  );
 
-  /** Fold one chat's new state into the list and the open conversation. */
+  /** Fold one chat's new state into its number's list and the open conversation. */
   const applyChat = useCallback((chat: InboxChat | null, chatId: string) => {
     const current = filters.current;
     if (!chat) {
-      setChats((list) => list.filter((row) => row.id !== chatId));
+      setLists((all) => {
+        const home = Object.keys(all).find((id) => all[id].items.some((row) => row.id === chatId));
+        if (!home) return all;
+        return { ...all, [home]: { ...all[home], items: all[home].items.filter((row) => row.id !== chatId) } };
+      });
       setSelected((open) => (open?.id === chatId ? null : open));
       return;
     }
     setSelected((open) => (open?.id === chat.id ? chat : open));
-    setChats((list) => {
-      const held = list.some((row) => row.id === chat.id);
+    setLists((all) => {
+      const list = all[chat.number_id];
+      // A number this list is not showing, or has not read yet: its own read brings the chat.
+      if (!list) return all;
+      const listed = list.items.some((row) => row.id === chat.id);
       // The open chat stays listed even when it stops fitting the tab (reading
       // it in "Unread", say), so it does not vanish from under the reader.
       const wanted = fits(chat, current) || chat.id === current.selectedId;
-      if (!wanted) return held ? list.filter((row) => row.id !== chat.id) : list;
+      if (!wanted && !listed) return all;
       // Search results only change when the search does.
-      if (!held && current.search) return list;
-      const next = held ? list.map((row) => (row.id === chat.id ? chat : row)) : [chat, ...list];
-      return next.sort(byRecent);
+      if (wanted && !listed && current.search) return all;
+      const items = !wanted
+        ? list.items.filter((row) => row.id !== chat.id)
+        : (listed ? list.items.map((row) => (row.id === chat.id ? chat : row)) : [chat, ...list.items]).sort(byRecent);
+      return { ...all, [chat.number_id]: { ...list, items } };
     });
   }, []);
 
@@ -324,6 +442,22 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
     },
     [],
   );
+  // A phone's earlier chats arrive as a run of deliveries, each of them a
+  // reason to read the lists again. One read for the run is enough.
+  const chatsTimer = useRef<number | null>(null);
+  const refreshChatsSoon = useCallback(() => {
+    if (chatsTimer.current) return;
+    chatsTimer.current = window.setTimeout(() => {
+      chatsTimer.current = null;
+      setChatsKey((key) => key + 1);
+    }, 1500);
+  }, []);
+  useEffect(
+    () => () => {
+      if (chatsTimer.current) window.clearTimeout(chatsTimer.current);
+    },
+    [],
+  );
 
   useEffect(
     () =>
@@ -353,13 +487,13 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
             break;
           case "inbox_history":
             setNumbers((list) => list.map((row) => (row.id === event.number.id ? { ...row, ...event.number } : row)));
-            if (event.chats) setChatsKey((key) => key + 1);
+            if (event.chats) refreshChatsSoon();
             break;
           default:
             break;
         }
       }),
-    [applyChat, markRead, refreshNumbersSoon],
+    [applyChat, markRead, refreshChatsSoon, refreshNumbersSoon],
   );
 
   useEffect(() => {
@@ -400,16 +534,28 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
     setView(next);
   };
   const chooseNumber = (next: string) => {
-    if (next === numberFilter) return;
+    if (next === activeNumber) return;
     setChatsLoading(true);
     setNumberFilter(next);
   };
+  const readAgain = () => {
+    setChatsLoading(true);
+    setChatsKey((key) => key + 1);
+  };
+  const toggleFold = (numberId: string) => {
+    const next = new Set(folded);
+    if (!next.delete(numberId)) next.add(numberId);
+    setFolded(next);
+    try {
+      window.localStorage.setItem(FOLDED_KEY, JSON.stringify([...next]));
+    } catch {
+      // Storage is switched off: the choice lasts for this visit.
+    }
+  };
 
-  const live = useMemo(() => numbers.filter((number) => number.status !== "removed"), [numbers]);
   const numberOf = useCallback((id: string) => numbers.find((number) => number.id === id), [numbers]);
   const selectedNumber = selected ? numberOf(selected.number_id) : undefined;
   const canManage = Boolean(config?.can_manage);
-  const showNumberOnRows = numberFilter === ALL_NUMBERS && live.length > 1;
 
   const numberOptions = useMemo(
     () => [
@@ -434,6 +580,68 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
   const notLinked = live.filter(isNotLinked);
   /** No WhatsApp message can reach the server at all, whatever each number says. */
   const cannotReceive = config !== null && !config.webhook_ready;
+
+  // ---- the list, number by number ---------------------------------------- //
+  const total = shown.reduce((sum, number) => sum + (lists[number.id]?.items.length ?? 0), 0);
+  const failure = chatsError || shown.map((number) => lists[number.id]?.error).find(Boolean) || "";
+  /** Looking at everything: a number nobody has written to yet still gets its heading. */
+  const browsing = view === "all" && !search;
+  const sections = shown.filter((number) => {
+    const list = lists[number.id];
+    if (!list) return false;
+    return list.items.length > 0 || Boolean(list.error) || (grouped && browsing && number.status !== "removed");
+  });
+  /** A heading tells one number's chats from another's; a list of one number needs none. */
+  const headed = grouped || sections.length > 1;
+
+  const chatRow = (chat: InboxChat, number: InboxNumber) => {
+    const last = chat.last_message;
+    // Who has the chat, where that is news: somebody other than the reader, and
+    // other than the person whose phone this is, who has every chat on it unless
+    // it was given to a colleague.
+    const handler =
+      chat.assigned_to && chat.assigned_to !== user.id && chat.assigned_to !== number.owner_user_id
+        ? chat.assigned_name
+        : "";
+    const unassigned = !chat.assigned_to && chat.status !== "closed";
+    return (
+      <li key={chat.id}>
+        <button
+          type="button"
+          className={`${styles.chat} ${chat.id === selectedId ? styles.chatOn : ""} ${chat.unread_count ? styles.chatUnread : ""}`}
+          aria-current={chat.id === selectedId ? "true" : undefined}
+          onClick={() => open(chat)}
+        >
+          <span className={styles.avatar} aria-hidden="true">{initialsOf(chat.name, "#")}</span>
+          <span className={styles.chatBody}>
+            <span className={styles.chatTop}>
+              <span className={styles.chatName}>{chat.name}</span>
+              <time className={styles.chatWhen} dateTime={chat.last_message_at ?? undefined}>
+                {whenOf(chat.last_message_at, now)}
+              </time>
+            </span>
+            <span className={styles.chatMid}>
+              <span className={styles.preview}>
+                {last?.direction === "out" && <ArrowUpRight size={13} aria-label="Sent" />}
+                {last?.text || "No messages yet"}
+              </span>
+              {chat.unread_count > 0 && (
+                <span className={styles.unread} aria-label={`${chat.unread_count} unread`}>
+                  {chat.unread_count > 99 ? "99+" : chat.unread_count}
+                </span>
+              )}
+            </span>
+            {(handler || unassigned) && (
+              <span className={styles.chatTags}>
+                {handler && <span className={styles.tag}>{handler}</span>}
+                {unassigned && <span className={`${styles.tag} ${styles.tagOpen}`}>Unassigned</span>}
+              </span>
+            )}
+          </span>
+        </button>
+      </li>
+    );
+  };
 
   // ---- nothing connected ------------------------------------------------- //
   if (numbersLoaded && live.length === 0) {
@@ -490,7 +698,7 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
             )}
           </div>
           {live.length > 1 && (
-            <Select size="sm" ariaLabel="WhatsApp number" value={numberFilter} options={numberOptions} onChange={chooseNumber} />
+            <Select size="sm" ariaLabel="WhatsApp number" value={activeNumber} options={numberOptions} onChange={chooseNumber} />
           )}
           <label className={styles.search}>
             <Search size={14} aria-hidden="true" />
@@ -546,69 +754,102 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
           </p>
         )}
 
-        <div className={`${styles.chats} ${chatsLoading && chats.length ? styles.stale : ""}`}>
-          {chatsLoading && !chats.length ? (
+        <div className={`${styles.chats} ${chatsLoading && total ? styles.stale : ""}`}>
+          {chatsLoading && !total ? (
             <p className={styles.listNote}><Loader2 size={15} className="icon-spin" aria-hidden="true" /> Loading chats…</p>
-          ) : chatsError && !chats.length ? (
+          ) : failure && !total ? (
             <div className={styles.listNote}>
-              <span>{chatsError}</span>
-              <button type="button" className="ds-ghost-btn is-sm" onClick={() => { setChatsLoading(true); setChatsKey((key) => key + 1); }}>
+              <span>{failure}</span>
+              <button type="button" className="ds-ghost-btn is-sm" onClick={readAgain}>
                 Try again
               </button>
             </div>
-          ) : !chats.length ? (
+          ) : !total ? (
             <p className={styles.listNote}>{search ? `Nothing matches “${search}”.` : EMPTY_VIEW[view]}</p>
           ) : (
-            <ul className={styles.chatList}>
-              {chats.map((chat) => {
-                const last = chat.last_message;
-                const others = chat.assigned_to && chat.assigned_to !== user.id ? chat.assigned_name : "";
-                return (
-                  <li key={chat.id}>
-                    <button
-                      type="button"
-                      className={`${styles.chat} ${chat.id === selectedId ? styles.chatOn : ""} ${chat.unread_count ? styles.chatUnread : ""}`}
-                      aria-current={chat.id === selectedId ? "true" : undefined}
-                      onClick={() => open(chat)}
-                    >
-                      <span className={styles.avatar} aria-hidden="true">{initialsOf(chat.name, "#")}</span>
-                      <span className={styles.chatBody}>
-                        <span className={styles.chatTop}>
-                          <span className={styles.chatName}>{chat.name}</span>
-                          <time className={styles.chatWhen} dateTime={chat.last_message_at ?? undefined}>
-                            {whenOf(chat.last_message_at, now)}
-                          </time>
-                        </span>
-                        <span className={styles.chatMid}>
-                          <span className={styles.preview}>
-                            {last?.direction === "out" && <ArrowUpRight size={13} aria-label="Sent" />}
-                            {last?.text || "No messages yet"}
-                          </span>
-                          {chat.unread_count > 0 && (
-                            <span className={styles.unread} aria-label={`${chat.unread_count} unread`}>
-                              {chat.unread_count > 99 ? "99+" : chat.unread_count}
-                            </span>
-                          )}
-                        </span>
-                        {(showNumberOnRows || others || !chat.assigned_to) && (
-                          <span className={styles.chatTags}>
-                            {showNumberOnRows && <span className={styles.tag}>{chat.number_label}</span>}
-                            {others && <span className={styles.tag}>{others}</span>}
-                            {!chat.assigned_to && chat.status !== "closed" && <span className={`${styles.tag} ${styles.tagOpen}`}>Unassigned</span>}
-                          </span>
-                        )}
+            sections.map((number) => {
+              const list = lists[number.id] ?? NO_CHATS;
+              const name = number.label || formatWhatsAppNumber(number.phone);
+              const state =
+                number.status === "removed"
+                  ? "Removed"
+                  : number.status === "disconnected"
+                    ? "Disconnected"
+                    : isNotLinked(number)
+                      ? "Not linked"
+                      : "";
+              const unread = number.unread ?? 0;
+              // A search shows what it found: a folded section would hide the very rows that were asked for.
+              const canFold = headed && !search;
+              const shut = canFold && folded.has(number.id);
+              const bodyId = `inbox-chats-${number.id}`;
+              const heading = (
+                <>
+                  <span className={styles.sectionName}>{name}</span>
+                  {number.label && <span className={styles.sectionPhone}>{formatWhatsAppNumber(number.phone)}</span>}
+                  <span className={styles.sectionEnd}>
+                    {state && <span className={styles.sectionState}>{state}</span>}
+                    {unread > 0 && (
+                      <span className={styles.unread} aria-label={`${unread} unread`}>
+                        {unread > 99 ? "99+" : unread}
                       </span>
-                    </button>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
-          {hasMore && (
-            <button type="button" className={styles.more} disabled={loadingMore} onClick={loadMore}>
-              {loadingMore && <Loader2 size={13} className="icon-spin" aria-hidden="true" />}
-              {loadingMore ? "Loading…" : "Show more chats"}
-            </button>
+                    )}
+                  </span>
+                </>
+              );
+              return (
+                <section key={number.id} aria-label={headed ? `Chats on ${name}` : undefined}>
+                  {headed && (
+                    <h2 className={styles.sectionHead}>
+                      {canFold ? (
+                        <button
+                          type="button"
+                          className={styles.sectionBar}
+                          aria-expanded={!shut}
+                          aria-controls={bodyId}
+                          onClick={() => toggleFold(number.id)}
+                        >
+                          {shut ? <ChevronRight size={15} aria-hidden="true" /> : <ChevronDown size={15} aria-hidden="true" />}
+                          {heading}
+                        </button>
+                      ) : (
+                        <span className={styles.sectionBar}>{heading}</span>
+                      )}
+                    </h2>
+                  )}
+                  <div id={bodyId} hidden={shut}>
+                    {!shut && (
+                      <>
+                        {list.error && (
+                          <p className={styles.sectionNote} role="status">
+                            <span>{list.items.length ? "These chats could not be read again just now." : list.error}</span>
+                            <button type="button" className="ds-ghost-btn is-sm" onClick={readAgain}>
+                              Try again
+                            </button>
+                          </p>
+                        )}
+                        {list.items.length > 0 ? (
+                          <ul className={styles.chatList}>{list.items.map((chat) => chatRow(chat, number))}</ul>
+                        ) : (
+                          !list.error && <p className={styles.sectionNote}>No chats yet.</p>
+                        )}
+                        {list.hasMore && (
+                          <button
+                            type="button"
+                            className={styles.more}
+                            disabled={list.loadingMore}
+                            onClick={() => loadMore(number.id)}
+                          >
+                            {list.loadingMore && <Loader2 size={13} className="icon-spin" aria-hidden="true" />}
+                            {list.loadingMore ? "Loading…" : "Show more chats"}
+                          </button>
+                        )}
+                      </>
+                    )}
+                  </div>
+                </section>
+              );
+            })
           )}
         </div>
       </section>
