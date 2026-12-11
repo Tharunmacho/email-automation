@@ -279,8 +279,9 @@ async def _startup() -> None:
         asyncio.create_task(autopoll.run_forever())
 
     # The WhatsApp inbox's catch-up loop: webhooks stored but not finished,
-    # files not yet fetched. Only where the inbox is configured at all.
-    if settings.whatsapp_app_secret and not _under_test():
+    # files not yet fetched. Only where the inbox can receive anything at all:
+    # from Meta (the app secret), or from the bot's copy (the service key).
+    if (settings.whatsapp_app_secret or settings.whatsapp_service_key) and not _under_test():
         from app.inbox import worker as inbox_worker
 
         asyncio.create_task(inbox_worker.run_forever())
@@ -6265,7 +6266,7 @@ from app.mobile_desk import router as mobile_desk_router
 from app.mobile_pairing import router as mobile_pairing_router
 from app.mobile_team import router as mobile_team_router
 from app.call_analytics import router as call_analytics_router
-from app.inbox.api import hooks as inbox_hooks, router as inbox_router
+from app.inbox.api import hooks as inbox_hooks, relay as inbox_relay, router as inbox_router
 
 app.include_router(attendance_router)
 # Candidate matching lives under /job-orders/{id}/matching/... and needs the
@@ -6285,6 +6286,7 @@ app.include_router(mobile_team_router)
 app.include_router(call_analytics_router)
 # The shared WhatsApp inbox, and the webhook Meta delivers its messages to.
 app.include_router(inbox_hooks)
+app.include_router(inbox_relay)
 app.include_router(inbox_router)
 
 

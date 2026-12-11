@@ -2,6 +2,9 @@
 
     GET/POST /webhooks/whatsapp              Meta's callback (no session; signed by Meta)
 
+    GET    /whatsapp/inbox-lines             the numbers the bot passes on      (service key)
+    POST   /whatsapp/inbox-events            the bot's copy of their webhooks   (service key)
+
     GET    /api/inbox/config                 what this deployment can do
     GET    /api/inbox/unread                 how many chats are waiting on this account
     GET    /api/inbox/numbers                the numbers this account may read
@@ -29,6 +32,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import re
 from datetime import datetime
 from typing import Optional
@@ -39,7 +43,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import PlainTextResponse, Response
 from pydantic import BaseModel, Field
 
-from app.api.routes import require_admin, require_page, users
+from app.api.routes import require_admin, require_page, require_service_key, users
 from app.config import settings
 from app.inbox import events, graph, outbound, store
 from app.logging_config import get_logger
@@ -47,6 +51,7 @@ from app.logging_config import get_logger
 log = get_logger(__name__)
 
 hooks = APIRouter(tags=["inbox"])
+relay = APIRouter(tags=["inbox"])
 router = APIRouter(prefix="/api/inbox", tags=["inbox"])
 
 inbox_user = require_page("inbox")
@@ -140,6 +145,61 @@ def dispatch(event_id: str) -> None:
 
 
 # --------------------------------------------------------------------------- #
+#  The bot's copy
+# --------------------------------------------------------------------------- #
+#  A Meta app has one callback address. Where the app is the WhatsApp bot's,
+#  that address is the bot, and a number the bot works on (the line agents send
+#  CVs to, say) cannot be pointed here instead without the bot going deaf on
+#  it. So for those numbers nothing is moved at Meta: the bot goes on receiving
+#  every webhook and hands this inbox a copy of the ones for its numbers, over
+#  the service key the two already share. Both then see the same line.
+@relay.get("/whatsapp/inbox-lines")
+def inbox_lines(_service: None = Depends(require_service_key)) -> dict:
+    """The numbers whose webhooks the bot should pass on.
+
+    The bot asks about once a minute, which is also how the inbox knows the bot
+    is there (`store.relay_alive`).
+    """
+    store.note_relay_seen()
+    rows = list(store.numbers().find({"status": {"$ne": store.STATUS_REMOVED}}, {"waba_id": 1}))
+    return {
+        "phone_number_ids": sorted(str(row["_id"]) for row in rows),
+        "waba_ids": sorted({str(row["waba_id"]) for row in rows if row.get("waba_id")}),
+    }
+
+
+@relay.post("/whatsapp/inbox-events")
+async def receive_bot_copy(
+    request: Request,
+    background: BackgroundTasks,
+    _service: None = Depends(require_service_key),
+) -> dict:
+    """Take a delivery the bot passed on: keep our numbers' part, answer, then work on it.
+
+    The same as Meta's own webhook from the stored copy onwards, so a message
+    that reaches the inbox both ways is still filed once.
+    """
+    raw = await request.body()
+    if len(raw) > MAX_WEBHOOK_BYTES:
+        raise HTTPException(status_code=413, detail="Payload too large")
+    try:
+        payload = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as err:
+        raise HTTPException(status_code=400, detail="Not JSON") from err
+    ours = await run_in_threadpool(events.only_ours, payload)
+    if ours is None:
+        return {"received": True, "kept": False}
+    event_id = await run_in_threadpool(events.store_event, json.dumps(ours, separators=(",", ":")))
+    background.add_task(dispatch, event_id)
+    return {"received": True, "kept": True}
+
+
+def _direct_ready() -> bool:
+    """Whether Meta itself can deliver here: its signature can be checked and its handshake answered."""
+    return bool(settings.whatsapp_app_secret and settings.whatsapp_webhook_verify_token)
+
+
+# --------------------------------------------------------------------------- #
 #  Shared lookups
 # --------------------------------------------------------------------------- #
 def _number_or_404(number_id: str, user: dict) -> dict:
@@ -204,6 +264,50 @@ NOT_LINKED_LINE = (
 )
 
 
+#: Saving a number while nothing can reach this server would put it in the list
+#: looking connected, with its chats arriving nowhere and nothing to say why.
+CANNOT_RECEIVE = (
+    "This server cannot receive WhatsApp messages yet, so a number connected now would stay empty. "
+    "Either the WhatsApp bot has to be passing messages on to the CRM, which it is not doing at the moment, "
+    "or the server needs the Meta app's secret and a webhook verify word "
+    "(WHATSAPP_APP_SECRET, WHATSAPP_WEBHOOK_VERIFY_TOKEN) with Meta's webhook pointed at /webhooks/whatsapp."
+)
+BOT_WOULD_ANSWER = (
+    "This number's WhatsApp account is not connected to the Meta app yet. Connecting it from here would put "
+    "its chats in front of the WhatsApp bot, which answers whatever reaches it. Set "
+    "WHATSAPP_WEBHOOK_OVERRIDE_URL on the server first, so that this number's chats come to the CRM alone."
+)
+UNKNOWN_APP = (
+    "Meta would not say which app this token belongs to, so the CRM cannot tell whether the WhatsApp bot "
+    "is already listening to this account. Set WHATSAPP_APP_ID on the server and try again."
+)
+#: Meta hands a phone's earlier chats over once, and only in the first 24 hours
+#: after the phone is linked to its API. A phone that was linked before it was
+#: added here (to the bot, say) is past that, whatever else is true of it.
+HISTORY_REFUSED = (
+    "WhatsApp would not hand over this phone's earlier chats. It does that once only, in the first 24 hours "
+    "after a phone is linked to its API, and this phone was linked before that or has been asked already. "
+    "New messages are not affected. To get the earlier chats, the owner disconnects the phone in the WhatsApp "
+    "Business app (Settings, Account, Business Platform), the phone is linked again, and this is asked again "
+    "within a day."
+)
+#: Meta's codes for "ask again later": rate limits and its own outages. A
+#: refusal with any other code is an answer, and asking again gets the same one.
+_ASK_AGAIN = frozenset({1, 2, 4, 17, 32, 613, 80007, 130429, 131000, 131016, 131048, 131056, 133004, 133016})
+#: What Meta said of the agent line on 2026-12-11, weeks after it was linked:
+#: "This API is only available to WhatsApp Business App phone numbers onboarded
+#: on to WhatsApp Business Platform". Its documentation does not list that
+#: sentence or a code for it, so it is known by its words as well.
+_NOT_FOR_THIS_PHONE = "only available to whatsapp business app phone numbers"
+
+
+def _refused_for_good(err: graph.GraphError) -> bool:
+    """Whether Meta turned a request down on its merits, rather than failing to take it."""
+    if _NOT_FOR_THIS_PHONE in (err.message or "").lower():
+        return True
+    return err.status is not None and 400 <= err.status < 500 and err.code not in _ASK_AGAIN and err.code != 190
+
+
 def _platform(info: dict) -> str:
     return str(info.get("platform_type") or "")
 
@@ -219,24 +323,58 @@ def _not_linked(info: dict) -> Optional[str]:
 # --------------------------------------------------------------------------- #
 #  Configuration and numbers
 # --------------------------------------------------------------------------- #
+def _signup_missing() -> list[str]:
+    """The server settings Connect with WhatsApp still needs, by name.
+
+    The Meta app's id, secret and sign-up configuration, always. Where the app
+    is the WhatsApp bot's, also an address of this server's own to route a newly
+    linked phone to: without one its chats would go to the bot, which answers
+    whatever reaches it. This is asked before the button is offered, because by
+    the time the server hears of a sign-up the phone has already been linked.
+    """
+    needed = [
+        ("WHATSAPP_APP_ID", settings.whatsapp_app_id),
+        ("WHATSAPP_APP_SECRET", settings.whatsapp_app_secret),
+        ("WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID", settings.whatsapp_embedded_signup_config_id),
+    ]
+    if store.relay_known():
+        needed += [
+            ("WHATSAPP_WEBHOOK_VERIFY_TOKEN", settings.whatsapp_webhook_verify_token),
+            ("WHATSAPP_WEBHOOK_OVERRIDE_URL", settings.whatsapp_webhook_override_url.strip()),
+        ]
+    return [name for name, value in needed if not value]
+
+
 @router.get("/config")
 def inbox_config(user: dict = Depends(inbox_user)) -> dict:
     manage = store.is_admin(user)
+    missing = _signup_missing() if manage else []
     signup = None
-    if manage and settings.whatsapp_app_id and settings.whatsapp_app_secret and settings.whatsapp_embedded_signup_config_id:
+    if manage and not missing:
         signup = {
             "app_id": settings.whatsapp_app_id,
             "config_id": settings.whatsapp_embedded_signup_config_id,
             "graph_version": settings.whatsapp_graph_version,
         }
+    relayed = store.relay_alive()
     return {
         "can_manage": manage,
-        "webhook_ready": bool(settings.whatsapp_app_secret and settings.whatsapp_webhook_verify_token),
+        # Whether a message can reach this server at all: from Meta itself, or
+        # as the bot's copy. False means every number stays empty, whatever its
+        # own status says.
+        "webhook_ready": _direct_ready() or relayed,
+        # True while the WhatsApp bot is passing the inbox's numbers on, and
+        # whether it ever has: a bot that went quiet is a different thing to
+        # tell an administrator than a server nobody set up.
+        "relay": relayed if manage else None,
+        "relay_known": store.relay_known() if manage else None,
         "webhook_path": "/webhooks/whatsapp" if manage else None,
         # True when the Meta app is shared with the bot and each number is
         # routed here by its own callback override.
         "shared_app": bool(settings.whatsapp_webhook_override_url.strip()) if manage else None,
         "signup": signup,
+        # The server settings Connect with WhatsApp still needs, when it is not offered.
+        "signup_missing": missing if manage else None,
     }
 
 
@@ -318,7 +456,9 @@ def _request_phone_data(number_id: str, token: str) -> dict:
 
     Meta allows each request once per connection, inside the first 24 hours.
     A refusal is recorded on the number rather than raised: the number is
-    connected either way, and new messages arrive regardless.
+    connected either way, and new messages arrive regardless. `refused` is
+    Meta's answer and will not change by asking again; `failed` is a request
+    that did not get through, which can be tried again.
     """
     history: dict = {"requested_at": store.now()}
     try:
@@ -329,32 +469,64 @@ def _request_phone_data(number_id: str, token: str) -> dict:
         history["request_id"] = graph.request_sync(number_id, token, "history")
         history["status"] = "requested"
     except graph.GraphError as err:
-        history["status"] = "failed"
+        history["status"] = "refused" if _refused_for_good(err) else "failed"
         history["error"] = err.message
+        history["error_code"] = err.code
     store.numbers().update_one({"_id": number_id}, {"$set": {"history": history}})
     return history
 
 
-def _subscribe(waba_id: str, token: str, *, shared_app: bool) -> bool:
+def _app_of(token: str) -> str:
+    """The Meta app a token speaks for, which is the app a subscription is made for.
+
+    Asked of Meta, with the server's own setting as the fallback: a server that
+    was never told its app id still has to know whose subscription it is
+    looking at before it touches one.
+    """
+    try:
+        found = graph.token_app_id(token)
+    except graph.GraphError:
+        found = ""
+    return found or settings.whatsapp_app_id
+
+
+def _subscribe(waba_id: str, token: str, *, shared_app: bool, with_bot: bool) -> bool:
     """Have Meta send this account's webhooks to our app. True when this call did it.
 
     Asked before it is done, because subscribing twice is not harmless: a plain
     subscribe clears any callback override on the account, and on a Meta app
     shared with the bot that override may be what the bot runs on. So an app
     that is already subscribed is left exactly as it is.
+
+    True only where the app was seen not to be subscribed first. That answer is
+    what later lets the subscription be undone when the number is removed, and
+    undoing one the bot relies on would cut the bot off from the whole account.
+    Where Meta would not say, the subscription is never claimed.
     """
-    app_id = settings.whatsapp_app_id
-    try:
-        if app_id and app_id in graph.subscribed_app_ids(waba_id, token):
-            return False
-    except graph.GraphError as err:
-        if shared_app:
-            raise _graph_failed(err, "say which apps this WhatsApp account is connected to") from err
+    app_id = _app_of(token)
+    already: Optional[bool] = None
+    if app_id:
+        try:
+            already = app_id in graph.subscribed_app_ids(waba_id, token)
+        except graph.GraphError as err:
+            if shared_app:
+                raise _graph_failed(err, "say which apps this WhatsApp account is connected to") from err
+    elif shared_app:
+        raise HTTPException(status_code=503, detail=UNKNOWN_APP)
+    if already:
+        return False
+    if with_bot and not shared_app:
+        # The app is the WhatsApp bot's, and the bot answers whatever reaches
+        # it. With no address to route this number to instead, subscribing
+        # would hand the bot a number it has never worked on.
+        if already is False:
+            raise HTTPException(status_code=409, detail=BOT_WOULD_ANSWER)
+        return False
     try:
         graph.subscribe_app(waba_id, token)
     except graph.GraphError as err:
         raise _graph_failed(err, "send this number's messages to the CRM") from err
-    return True
+    return already is False
 
 
 def _connect(
@@ -372,6 +544,15 @@ def _connect(
             status_code=503,
             detail="WHATSAPP_WEBHOOK_OVERRIDE_URL is set but WHATSAPP_WEBHOOK_VERIFY_TOKEN is not",
         )
+    # Whether the Meta app is the WhatsApp bot's. Not whether the bot is up
+    # right now: where a number's messages go at Meta must not depend on that.
+    with_bot = store.relay_known()
+    # Nothing has been spent on a number typed in by hand, so it is not saved
+    # where it could never fill. A sign-up has already linked the phone and
+    # used its one-time code, so that number is kept and the screen says why
+    # it is empty.
+    if not signup and not store.relay_alive() and not _direct_ready():
+        raise HTTPException(status_code=503, detail=CANNOT_RECEIVE)
     owner_user_id, owner_name, staff_ids = _checked_people(access.owner_user_id, access.staff_ids)
     try:
         info = graph.phone_info(phone_number_id, token)
@@ -384,8 +565,12 @@ def _connect(
     # because finishing the sign-up is what puts the phone on the API.
     if not signup and (reason := _not_linked(info)):
         raise HTTPException(status_code=409, detail=reason)
-    subscribed_here = _subscribe(waba_id, token, shared_app=bool(override_url))
-    if override_url:
+    subscribed_here = _subscribe(waba_id, token, shared_app=bool(override_url), with_bot=with_bot)
+    # A number the bot was already hearing, and passes on, stays where it is:
+    # pointing it here would take it away from the bot. Only a number that is
+    # new to the app, or an app with no bot behind it, is routed here.
+    route_here = bool(override_url) and (subscribed_here or not with_bot)
+    if route_here:
         try:
             graph.set_number_webhook(phone_number_id, token, override_url, settings.whatsapp_webhook_verify_token)
         except graph.GraphError as err:
@@ -424,8 +609,10 @@ def _connect(
         "connected_at": current,
         "connected_by": by["id"],
         "checked_at": current,
-        "webhook_override": bool(override_url),
-        "subscribed_by_inbox": subscribed_here or bool((existing or {}).get("subscribed_by_inbox")),
+        "webhook_override": route_here or bool((existing or {}).get("webhook_override")),
+        # Not `subscribed_by_inbox`, which an earlier version also set when it
+        # could not tell whose subscription it was. Nothing reads that one now.
+        "subscription_ours": subscribed_here or bool((existing or {}).get("subscription_ours")),
     }
     store.numbers().update_one(
         {"_id": phone_number_id},
@@ -525,16 +712,23 @@ def remove_number(
 def _stop_webhooks(number: dict) -> None:
     """Stop Meta sending us a number's messages, without sending them anywhere else.
 
-    Only a subscription this inbox made is undone, and only when no other
-    connected number needs it. Where the app was already subscribed (a Meta app
-    shared with the bot), the number keeps its callback override on purpose:
-    clearing it would hand the number's chats to the app's own callback, and
-    the bot answers whatever reaches it. Left in place they keep arriving here,
-    where a removed number's events are dropped.
+    Only a subscription this inbox is known to have made is undone, and only
+    when no other connected number needs it. Where the app was already
+    subscribed (a Meta app shared with the bot), the number keeps its callback
+    override on purpose: clearing it would hand the number's chats to the app's
+    own callback, and the bot answers whatever reaches it. Left in place they
+    keep arriving here, where a removed number's events are dropped.
+
+    "Known" matters. Unsubscribing an account the bot listens to silences the
+    bot on every number in it, so a subscription is undone only where the app
+    was seen not to be subscribed before this inbox subscribed it
+    (`subscription_ours`). An older record's `subscribed_by_inbox` is not
+    proof of that and is ignored: the worst that leaves behind is a
+    subscription nobody uses.
     """
     token = store.token_for(number)
     waba_id = number.get("waba_id")
-    if not token or not waba_id or not number.get("subscribed_by_inbox"):
+    if not token or not waba_id or not number.get("subscription_ours"):
         return
     others = store.numbers().count_documents({
         "waba_id": waba_id, "_id": {"$ne": number["_id"]}, "status": store.STATUS_CONNECTED,
@@ -589,8 +783,14 @@ def sync_number(number_id: str, user: dict = Depends(require_admin)) -> dict:
     if reason := _not_linked(_fresh_info(number, token)):
         raise HTTPException(status_code=409, detail=reason)
     history = _request_phone_data(number["_id"], token)
+    if history.get("status") == "refused":
+        raise HTTPException(status_code=409, detail=HISTORY_REFUSED)
     if history.get("status") == "failed":
-        raise HTTPException(status_code=502, detail=f"Meta refused: {history.get('error')}")
+        raise HTTPException(
+            status_code=502,
+            detail=f"WhatsApp could not be asked for the earlier chats just now ({history.get('error')}). "
+                   "Try again in a minute.",
+        )
     return store.public_number(store.numbers().find_one({"_id": number["_id"]}), manage=True)
 
 

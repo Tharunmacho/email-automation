@@ -90,6 +90,12 @@ def exchange_code(code: str) -> str:
     return token
 
 
+def token_app_id(token: str) -> str:
+    """The Meta app a token was issued for: the app `subscribed_apps` acts on."""
+    body = _request("GET", "app", token=token, params={"fields": "id"})
+    return str(body.get("id") or "")
+
+
 def subscribe_app(waba_id: str, token: str) -> None:
     """Ask Meta to send this account's webhooks to our app."""
     _request("POST", f"{waba_id}/subscribed_apps", token=token)

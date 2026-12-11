@@ -158,7 +158,9 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
     let cancelled = false;
     getInboxConfig()
       .then((response) => {
-        if (!cancelled) setConfig(response);
+        if (cancelled) return;
+        // The same answer keeps the same object, so nothing that hangs off it starts over.
+        setConfig((current) => (current && JSON.stringify(current) === JSON.stringify(response) ? current : response));
       })
       .catch(() => {
         // The screen works without it; only the "Numbers" button depends on it.
@@ -166,7 +168,9 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
     return () => {
       cancelled = true;
     };
-  }, []);
+    // Read again when the numbers dialog opens or closes: whether messages can
+    // reach the server is what that dialog reports, and it changes without a reload.
+  }, [showNumbers]);
 
   useEffect(() => {
     let cancelled = false;
@@ -428,6 +432,8 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
   const disconnected = live.filter((number) => number.status === "disconnected");
   /** Saved here, but WhatsApp has not linked them to its API: nothing arrives. */
   const notLinked = live.filter(isNotLinked);
+  /** No WhatsApp message can reach the server at all, whatever each number says. */
+  const cannotReceive = config !== null && !config.webhook_ready;
 
   // ---- nothing connected ------------------------------------------------- //
   if (numbersLoaded && live.length === 0) {
@@ -511,6 +517,15 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
           </div>
         </header>
 
+        {cannotReceive && (
+          <p className={styles.listWarn} role="status">
+            <TriangleAlert size={14} aria-hidden="true" />
+            <span>
+              WhatsApp messages are not reaching the CRM at the moment, so new chats will not appear here.{" "}
+              {canManage ? "Open Numbers to see what is missing." : "An administrator has to finish the setup."}
+            </span>
+          </p>
+        )}
         {disconnected.length > 0 && (
           <p className={styles.listWarn} role="status">
             <TriangleAlert size={14} aria-hidden="true" />

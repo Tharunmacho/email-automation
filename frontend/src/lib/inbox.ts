@@ -36,10 +36,17 @@ export interface InboxNumber {
   api_linked?: boolean | null;
   owner_user_id: string | null;
   owner_name: string;
-  /** The import of the chats already on the phone. */
+  /**
+   * The import of the chats already on the phone. `refused` is WhatsApp's
+   * answer and asking again gets the same one: it hands them over once, in the
+   * first 24 hours after a phone is linked. `failed` is a request that did not
+   * get through and can be tried again.
+   */
   history: {
-    status: "none" | "requested" | "syncing" | "done" | "declined" | "failed";
+    status: "none" | "requested" | "syncing" | "done" | "declined" | "refused" | "failed";
     progress?: number | null;
+    /** Administrators only: WhatsApp's own words when it would not hand them over. */
+    error?: string;
   };
   connected_at: string | null;
   last_event_at: string | null;
@@ -123,8 +130,18 @@ export interface InboxMessage {
 
 export interface InboxConfig {
   can_manage: boolean;
-  /** False until the server has Meta's app secret and verify token: nothing can arrive. */
+  /**
+   * Whether a WhatsApp message can reach this server at all: from Meta itself,
+   * or as the copy the WhatsApp bot passes on. False means every number stays
+   * empty, whatever its own status says.
+   */
   webhook_ready: boolean;
+  /** Administrators only: true while the WhatsApp bot is passing the inbox's numbers on. */
+  relay?: boolean | null;
+  /** Administrators only: true when the bot has ever done so, even if it has gone quiet since. */
+  relay_known?: boolean | null;
+  /** Administrators only: the server settings Connect with WhatsApp still needs, when `signup` is null. */
+  signup_missing?: string[] | null;
   webhook_path: string | null;
   /** True when the Meta app is shared with the WhatsApp bot and each number is routed here on its own. */
   shared_app?: boolean | null;
@@ -314,6 +331,15 @@ const DISCONNECT_REASONS: Record<string, string> = {
 /** A number that is saved here but whose chats cannot arrive, because Meta has not linked it. */
 export function isNotLinked(number: InboxNumber): boolean {
   return number.status === "connected" && number.api_linked === false;
+}
+
+/**
+ * A number WhatsApp has linked, from which nothing has reached the CRM so far.
+ * Normal for a moment after connecting; after that it means its messages are
+ * going somewhere else.
+ */
+export function isQuiet(number: InboxNumber): boolean {
+  return number.status === "connected" && number.api_linked !== false && !number.last_event_at;
 }
 
 export function disconnectReasonText(reason: string): string {

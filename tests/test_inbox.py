@@ -48,6 +48,10 @@ class Meta:
         self.fail_override: graph.GraphError | None = None
         #: The Meta apps already subscribed to the WABA before the inbox asks.
         self.subscribed: list[str] = []
+        #: The app Meta says the token belongs to. None: it will not say.
+        self.token_app: str | None = None
+        #: What Meta answers when a phone is asked for its contacts and chats.
+        self.fail_sync: graph.GraphError | None = None
         self.files: dict[str, bytes] = {"media-1": b"\x89PNG fake image bytes"}
         self.sent = 0
 
@@ -55,6 +59,8 @@ class Meta:
         self.calls.append((method, path, json or params))
         if path == "oauth/access_token":
             return {"access_token": "business-token-from-signup"}
+        if path == "app" and self.token_app:
+            return {"id": self.token_app}
         if path.endswith("/subscribed_apps"):
             if method == "GET":
                 return {"data": [{"whatsapp_business_api_data": {"id": app_id}} for app_id in self.subscribed]}
@@ -64,6 +70,8 @@ class Meta:
         if path.endswith("/phone_numbers"):
             return {"data": [{"id": NUMBER, "display_phone_number": "+91 90000 00001"}]}
         if path.endswith("/smb_app_data"):
+            if self.fail_sync:
+                raise self.fail_sync
             return {"messaging_product": "whatsapp", "request_id": f"req-{json['sync_type']}"}
         if path.endswith("/messages"):
             if self.fail_send:
@@ -134,6 +142,7 @@ def env(monkeypatch):
     monkeypatch.setattr(settings, "whatsapp_webhook_verify_token", "verify-me")
     monkeypatch.setattr(settings, "whatsapp_embedded_signup_config_id", "")
     monkeypatch.setattr(settings, "whatsapp_webhook_override_url", "")
+    monkeypatch.setattr(settings, "whatsapp_service_key", "")
     client = mongomock.MongoClient(tz_aware=True)
     db = client["inbox"]
     users = UserRepository(collection=client["users"]["users"])
@@ -638,6 +647,342 @@ def test_the_override_needs_a_verify_word_before_anything_is_asked_of_meta(env, 
     })
     assert response.status_code == 503
     assert env["meta"].calls == []
+
+
+# --------------------------------------------------------------------------- #
+#  A line the bot works on: the bot keeps it and passes a copy on
+# --------------------------------------------------------------------------- #
+BOT_KEY = "the-key-the-bot-and-the-crm-share"
+BOT = {"X-Service-Key": BOT_KEY}
+BY_HAND = {"phone_number_id": NUMBER, "waba_id": WABA, "access_token": "EAAG-a-long-system-user-token-for-tests"}
+
+
+def a_server_meta_cannot_reach(env, monkeypatch):
+    """Production as it was found: the Meta app is the bot's, and this server holds none of its settings."""
+    monkeypatch.setattr(settings, "whatsapp_app_secret", "")
+    monkeypatch.setattr(settings, "whatsapp_app_id", "")
+    monkeypatch.setattr(settings, "whatsapp_webhook_verify_token", "")
+    monkeypatch.setattr(settings, "whatsapp_service_key", BOT_KEY)
+    env["meta"].token_app = APP_ID
+    env["meta"].subscribed = [APP_ID]  # the bot's app has been listening to this account all along
+
+
+def bot_asks(env):
+    response = env["client"].get("/whatsapp/inbox-lines", headers=BOT)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def bot_passes_on(env, payload: dict, headers: dict | None = None):
+    return env["client"].post("/whatsapp/inbox-events", json=payload, headers=BOT if headers is None else headers)
+
+
+def test_a_number_is_not_saved_where_nothing_could_ever_reach_it(env, monkeypatch):
+    """What happened: the number sat in the list as "Connected" and stayed empty."""
+    a_server_meta_cannot_reach(env, monkeypatch)
+    admin = as_user(env, "admin")
+    assert admin.get("/api/inbox/config").json()["webhook_ready"] is False
+
+    response = admin.post("/api/inbox/numbers", json=BY_HAND)
+    assert response.status_code == 503
+    assert "cannot receive WhatsApp messages yet" in response.json()["detail"]
+    assert env["db"][store.NUMBERS].count_documents({}) == 0
+    assert env["meta"].calls == [], "nothing is asked of Meta for a number that could not fill"
+
+
+def test_the_bot_asking_for_the_numbers_is_how_the_inbox_knows_it_is_there(env, monkeypatch):
+    a_server_meta_cannot_reach(env, monkeypatch)
+    assert env["client"].get("/whatsapp/inbox-lines").status_code == 401
+    assert env["client"].get("/whatsapp/inbox-lines", headers={"X-Service-Key": "a-guess"}).status_code == 401
+    assert as_user(env, "admin").get("/api/inbox/config").json()["webhook_ready"] is False
+
+    assert as_user(env, "admin").get("/api/inbox/config").json()["relay_known"] is False
+    assert bot_asks(env) == {"phone_number_ids": [], "waba_ids": []}
+    config = as_user(env, "admin").get("/api/inbox/config").json()
+    assert (config["webhook_ready"], config["relay"], config["relay_known"]) == (True, True, True)
+    told_to_staff = as_user(env, "ravi").get("/api/inbox/config").json()
+    assert told_to_staff["webhook_ready"] is True and told_to_staff["relay_known"] is None
+
+    # A bot that has stopped asking has stopped passing things on. That it ever
+    # did is still known: "the bot went quiet" is not "nobody set this up".
+    env["db"][store.RELAY].update_one({"_id": "bot"}, {"$set": {"seen_at": store.now() - timedelta(minutes=6)}})
+    config = as_user(env, "admin").get("/api/inbox/config").json()
+    assert (config["webhook_ready"], config["relay"], config["relay_known"]) == (False, False, True)
+
+
+def test_a_line_the_bot_works_on_stays_with_the_bot_and_its_copy_fills_the_inbox(env, monkeypatch):
+    a_server_meta_cannot_reach(env, monkeypatch)
+    bot_asks(env)
+
+    number = connect(env)
+    assert number["status"] == "connected" and number["api_linked"] is True
+    # Nothing is moved at Meta: the bot goes on hearing the line exactly as before.
+    assert f"{WABA}/subscribed_apps" not in env["meta"].paths("POST")
+    assert env["meta"].overrides() == []
+    assert bot_asks(env) == {"phone_number_ids": [NUMBER], "waba_ids": [WABA]}
+
+    assert bot_passes_on(env, inbound()).json() == {"received": True, "kept": True}
+    assert bot_passes_on(env, echo()).status_code == 200
+    assert [(m["direction"], m["text"]) for m in thread(env)] == [
+        ("in", "Hello, is the Dubai job still open?"), ("out", "Yes, send your CV please"),
+    ]
+    assert as_user(env, "admin").get("/api/inbox/numbers").json()["items"][0]["last_event_at"]
+
+    # Taking the number out of the inbox must not take the account away from the bot.
+    as_user(env, "admin").delete(f"/api/inbox/numbers/{NUMBER}")
+    assert env["meta"].paths("DELETE") == []
+    assert bot_asks(env) == {"phone_number_ids": [], "waba_ids": []}
+
+
+def test_the_bots_copy_is_taken_only_with_the_key_and_only_for_this_inboxs_numbers(env, monkeypatch):
+    a_server_meta_cannot_reach(env, monkeypatch)
+    bot_asks(env)
+    connect(env)
+
+    assert bot_passes_on(env, inbound(), headers={}).status_code == 401
+    assert bot_passes_on(env, inbound(), headers={"X-Service-Key": "a-guess"}).status_code == 401
+    assert env["db"][store.EVENTS].count_documents({}) == 0
+
+    # The bot's app hears every number the agency runs. One of those is not this inbox's.
+    someone_elses = {
+        "field": "messages",
+        "value": {
+            "messaging_product": "whatsapp",
+            "metadata": {"display_phone_number": "919111111111", "phone_number_id": "999999999999"},
+            "contacts": [{"profile": {"name": "A candidate of the bot's"}, "wa_id": "919222222222"}],
+            "messages": [{"from": "919222222222", "id": "wamid.NOT-OURS", "timestamp": stamp(),
+                          "type": "text", "text": {"body": "my passport number is K1234567"}}],
+        },
+    }
+    mixed = inbound()
+    mixed["entry"][0]["changes"].append(someone_elses)
+    assert bot_passes_on(env, mixed).json()["kept"] is True
+    kept = env["db"][store.EVENTS].find_one({})["body"]
+    assert "wamid.IN1" in kept
+    assert "K1234567" not in kept and "999999999999" not in kept, "not ours, so not kept for a single day"
+
+    env["db"][store.EVENTS].delete_many({})
+    nothing_ours = {"object": "whatsapp_business_account", "entry": [{"id": "1", "changes": [someone_elses]}]}
+    assert bot_passes_on(env, nothing_ours).json() == {"received": True, "kept": False}
+    assert env["db"][store.EVENTS].count_documents({}) == 0
+    assert env["client"].post("/whatsapp/inbox-events", content=b"not json", headers=BOT).status_code == 400
+
+
+def test_a_message_that_arrives_from_meta_and_from_the_bot_is_filed_once(env, monkeypatch):
+    monkeypatch.setattr(settings, "whatsapp_service_key", BOT_KEY)
+    connect(env)
+    assert deliver(env, inbound()).status_code == 200
+    assert bot_passes_on(env, inbound()).status_code == 200
+    assert len(thread(env)) == 1
+    assert env["db"][store.CHATS].find_one({"_id": chat_id()})["unread_count"] == 1
+
+
+def test_the_bots_copy_brings_the_news_that_a_phone_was_disconnected(env, monkeypatch):
+    """Meta sends that only to the app's own callback, so only the bot hears it."""
+    a_server_meta_cannot_reach(env, monkeypatch)
+    bot_asks(env)
+    connect(env)
+    bot_passes_on(env, {
+        "object": "whatsapp_business_account",
+        "entry": [{"id": "2949482758682047", "changes": [{
+            "field": "account_update",
+            "value": {"event": "PARTNER_REMOVED", "waba_info": {"waba_id": WABA},
+                      "disconnection_info": {"reason": "PRIMARY_INACTIVITY", "initiated_by": "SYSTEM"}},
+        }]}],
+    })
+    number = as_user(env, "ravi").get("/api/inbox/numbers").json()["items"][0]
+    assert (number["status"], number["disconnect_reason"]) == ("disconnected", "PRIMARY_INACTIVITY")
+
+
+def test_an_account_the_bot_does_not_hear_yet_is_not_handed_to_it(env, monkeypatch):
+    """Subscribing it would put a number the bot has never worked on in front of the bot."""
+    a_server_meta_cannot_reach(env, monkeypatch)
+    env["meta"].subscribed = []
+    bot_asks(env)
+    response = as_user(env, "admin").post("/api/inbox/numbers", json=BY_HAND)
+    assert response.status_code == 409
+    assert "WhatsApp bot, which answers whatever reaches it" in response.json()["detail"]
+    assert f"{WABA}/subscribed_apps" not in env["meta"].paths("POST")
+    assert env["db"][store.NUMBERS].count_documents({}) == 0
+
+
+def test_with_an_address_to_route_to_only_a_number_new_to_the_app_is_routed_here(env, monkeypatch):
+    monkeypatch.setattr(settings, "whatsapp_webhook_override_url", HERE)
+    monkeypatch.setattr(settings, "whatsapp_service_key", BOT_KEY)
+    bot_asks(env)
+
+    env["meta"].subscribed = [APP_ID]  # a line the bot already works on
+    connect(env)
+    assert env["meta"].overrides() == [], "pointed here, the bot would go deaf on its own line"
+    assert f"{WABA}/subscribed_apps" not in env["meta"].paths("POST")
+
+    env["db"][store.NUMBERS].delete_many({})
+    env["meta"].calls.clear()
+    env["meta"].subscribed = []  # a staff phone the app has never heard
+    connect(env)
+    assert f"{WABA}/subscribed_apps" in env["meta"].paths("POST")
+    assert env["meta"].overrides() == [HERE], "or the bot would start answering on a staff phone"
+
+    # That one is the inbox's own doing, so removing the number undoes it.
+    as_user(env, "admin").delete(f"/api/inbox/numbers/{NUMBER}")
+    assert env["meta"].paths("DELETE") == [f"{WABA}/subscribed_apps"]
+
+
+def test_a_bot_that_is_down_for_a_while_does_not_lose_its_line_to_the_inbox(env, monkeypatch):
+    """Where a number's messages go at Meta must not depend on whether the bot is up this minute."""
+    monkeypatch.setattr(settings, "whatsapp_webhook_override_url", HERE)
+    monkeypatch.setattr(settings, "whatsapp_service_key", BOT_KEY)
+    bot_asks(env)
+    env["db"][store.RELAY].update_one({"_id": "bot"}, {"$set": {"seen_at": store.now() - timedelta(hours=3)}})
+    assert store.relay_alive() is False and store.relay_known() is True
+
+    env["meta"].subscribed = [APP_ID]  # the line agents send CVs to
+    connect(env)
+    assert env["meta"].overrides() == [], "the bot came back up deaf on its own line"
+    assert f"{WABA}/subscribed_apps" not in env["meta"].paths("POST")
+
+
+def test_connect_with_whatsapp_is_offered_only_where_a_new_phone_would_reach_the_crm_alone(env, monkeypatch):
+    """By the time the server hears of a sign-up the phone is already linked, so this is settled before."""
+    monkeypatch.setattr(settings, "whatsapp_embedded_signup_config_id", "1234567890")
+    admin = as_user(env, "admin")
+    config = admin.get("/api/inbox/config").json()
+    assert config["signup"] == {
+        "app_id": APP_ID, "config_id": "1234567890", "graph_version": settings.whatsapp_graph_version,
+    }
+    assert config["signup_missing"] == []
+
+    # The Meta app turns out to be the bot's. A phone linked now would have its chats answered by the bot.
+    monkeypatch.setattr(settings, "whatsapp_service_key", BOT_KEY)
+    bot_asks(env)
+    config = admin.get("/api/inbox/config").json()
+    assert config["signup"] is None
+    assert config["signup_missing"] == ["WHATSAPP_WEBHOOK_OVERRIDE_URL"]
+
+    monkeypatch.setattr(settings, "whatsapp_webhook_override_url", HERE)
+    config = admin.get("/api/inbox/config").json()
+    assert config["signup"]["app_id"] == APP_ID and config["signup_missing"] == []
+
+    told_to_staff = as_user(env, "ravi").get("/api/inbox/config").json()
+    assert told_to_staff["signup"] is None and told_to_staff["signup_missing"] is None
+
+
+def test_the_numbers_screen_can_say_what_the_server_was_never_given(env, monkeypatch):
+    a_server_meta_cannot_reach(env, monkeypatch)
+    bot_asks(env)
+    assert as_user(env, "admin").get("/api/inbox/config").json()["signup_missing"] == [
+        "WHATSAPP_APP_ID", "WHATSAPP_APP_SECRET", "WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID",
+        "WHATSAPP_WEBHOOK_VERIFY_TOKEN", "WHATSAPP_WEBHOOK_OVERRIDE_URL",
+    ]
+
+
+def test_a_phone_linked_from_here_on_the_bots_app_comes_to_the_crm_alone_with_its_earlier_chats(env, monkeypatch):
+    """The concept: link a staff phone, and its chats so far come in as well as the new ones."""
+    monkeypatch.setattr(settings, "whatsapp_embedded_signup_config_id", "1234567890")
+    monkeypatch.setattr(settings, "whatsapp_webhook_override_url", HERE)
+    monkeypatch.setattr(settings, "whatsapp_service_key", BOT_KEY)
+    bot_asks(env)
+    env["meta"].subscribed = []  # a staff phone, new to the app
+    env["meta"].platform = "NOT_APPLICABLE"
+    env["meta"].platform_once_subscribed = "CLOUD_API"
+
+    saved = as_user(env, "admin").post(
+        "/api/inbox/numbers/signup", json={"code": "AQBhlXsctMxJYbwbrpybxlo9tLPGy", "waba_id": WABA, "label": "Ravi"},
+    )
+    assert saved.status_code == 201, saved.text
+    number = saved.json()
+    assert (number["status"], number["api_linked"], number["history"]["status"]) == ("connected", True, "requested")
+    assert env["meta"].overrides() == [HERE], "its chats would have gone to the bot"
+    asked_for = [call[2]["sync_type"] for call in env["meta"].calls if call[1].endswith("/smb_app_data")]
+    assert asked_for == ["smb_app_state_sync", "history"]
+
+    # The bot is not given this number's messages, but Meta tells only the app's
+    # own callback when a phone is disconnected, so it still passes that on.
+    assert bot_asks(env) == {"phone_number_ids": [NUMBER], "waba_ids": [WABA]}
+
+
+def test_a_subscription_nobody_can_vouch_for_is_never_undone(env, monkeypatch):
+    """Unsubscribing an account the bot listens to silences the bot on every number in it."""
+    # A record from before: the server did not know its app id, subscribed
+    # anyway, and wrote down that the subscription was its own.
+    connect(env)
+    env["db"][store.NUMBERS].update_one(
+        {"_id": NUMBER}, {"$set": {"subscribed_by_inbox": True}, "$unset": {"subscription_ours": ""}},
+    )
+    as_user(env, "admin").delete(f"/api/inbox/numbers/{NUMBER}")
+    assert env["meta"].paths("DELETE") == []
+
+    # And now: with no way to tell whose subscription it is, it is made (an app
+    # of the inbox's own needs it) but never claimed.
+    env["db"][store.NUMBERS].delete_many({})
+    env["meta"].calls.clear()
+    monkeypatch.setattr(settings, "whatsapp_app_id", "")
+    connect(env)
+    assert f"{WABA}/subscribed_apps" in env["meta"].paths("POST")
+    assert not env["db"][store.NUMBERS].find_one({"_id": NUMBER}).get("subscription_ours")
+    as_user(env, "admin").delete(f"/api/inbox/numbers/{NUMBER}")
+    assert env["meta"].paths("DELETE") == []
+
+
+def test_meta_is_asked_which_app_a_token_belongs_to_before_the_servers_own_setting(env, monkeypatch):
+    monkeypatch.setattr(settings, "whatsapp_app_id", "")
+    env["meta"].token_app = APP_ID
+    env["meta"].subscribed = [APP_ID]
+    connect(env)
+    assert f"{WABA}/subscribed_apps" not in env["meta"].paths("POST"), "already subscribed: left exactly as it is"
+
+
+NOT_ONBOARDED = "This API is only available to WhatsApp Business App phone numbers onboarded on to WhatsApp Business Platform"
+
+
+def test_a_phone_linked_long_ago_keeps_its_earlier_chats_and_the_reason_is_said_plainly(env):
+    """Rafi's line: on the bot for weeks before it was added here. Meta's own words explain nothing."""
+    env["meta"].fail_sync = graph.GraphError(NOT_ONBOARDED, code=100, status=400)
+    number = connect(env)
+    assert number["status"] == "connected", "the number is connected all the same, and new messages arrive"
+    assert number["history"]["status"] == "refused"
+    # Meta's own words are kept for the administrator, next to the explanation, and for nobody else.
+    assert number["history"]["error"] == NOT_ONBOARDED
+    assert "error" not in as_user(env, "ravi").get("/api/inbox/numbers").json()["items"][0]["history"]
+
+    again = as_user(env, "admin").post(f"/api/inbox/numbers/{NUMBER}/sync")
+    assert again.status_code == 409
+    detail = again.json()["detail"]
+    assert "first 24 hours" in detail and "New messages are not affected" in detail
+    assert NOT_ONBOARDED not in detail
+
+    deliver(env, inbound())
+    assert len(thread(env)) == 1
+
+
+def test_metas_sentence_about_the_phone_is_a_refusal_whatever_code_comes_with_it(env):
+    """Its documentation lists no code for it, so the sentence is what it is known by."""
+    env["meta"].fail_sync = graph.GraphError(NOT_ONBOARDED, code=131000, status=500)
+    assert connect(env)["history"]["status"] == "refused"
+
+
+def test_a_phone_that_was_disconnected_and_linked_again_can_be_asked_again(env):
+    """The one way to its earlier chats once WhatsApp has refused: so the refusal must not be final here."""
+    env["meta"].fail_sync = graph.GraphError(NOT_ONBOARDED, code=100, status=400)
+    connect(env)
+    env["meta"].fail_sync = None  # the owner disconnected the phone and linked it again
+    asked = as_user(env, "admin").post(f"/api/inbox/numbers/{NUMBER}/sync")
+    assert asked.status_code == 200, asked.text
+    assert asked.json()["history"] == {"status": "requested", "progress": None}, "the old refusal is not kept"
+
+
+def test_a_history_request_that_did_not_get_through_can_be_tried_again(env):
+    env["meta"].fail_sync = graph.GraphError("Could not reach Meta: ConnectTimeout")
+    assert connect(env)["history"]["status"] == "failed"
+    busy = as_user(env, "admin").post(f"/api/inbox/numbers/{NUMBER}/sync")
+    assert busy.status_code == 502 and "Try again in a minute" in busy.json()["detail"]
+
+    env["meta"].fail_sync = graph.GraphError("Too many calls", code=4, status=400)
+    as_user(env, "admin").post(f"/api/inbox/numbers/{NUMBER}/sync")
+    assert env["db"][store.NUMBERS].find_one({"_id": NUMBER})["history"]["status"] == "failed", "a rate limit is not an answer"
+
+    env["meta"].fail_sync = None
+    assert as_user(env, "admin").post(f"/api/inbox/numbers/{NUMBER}/sync").json()["history"]["status"] == "requested"
 
 
 def test_a_number_whose_access_was_withdrawn_is_found_without_a_webhook(env):

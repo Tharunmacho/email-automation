@@ -26,6 +26,7 @@ import {
   finishInboxSignup,
   formatWhatsAppNumber,
   isNotLinked,
+  isQuiet,
   removeInboxNumber,
   syncInboxNumber,
   updateInboxNumber,
@@ -128,6 +129,8 @@ function historyWords(number: InboxNumber): string {
       return "Earlier chats are in";
     case "declined":
       return "The owner chose not to share earlier chats";
+    case "refused":
+      return "WhatsApp did not share its earlier chats";
     case "failed":
       return "Could not ask the phone for its earlier chats";
     default:
@@ -135,9 +138,10 @@ function historyWords(number: InboxNumber): string {
   }
 }
 
-function statusWords(number: InboxNumber): string {
+/** `canReceive`: whether a WhatsApp message can reach this server at all. */
+function statusWords(number: InboxNumber, canReceive: boolean): string {
   if (isNotLinked(number)) return "Not linked to WhatsApp yet";
-  if (number.status === "connected") return "Connected";
+  if (number.status === "connected") return canReceive ? "Connected" : "No messages arriving";
   if (number.status === "removed") return "Removed";
   const reason = disconnectReasonText(number.disconnect_reason);
   return reason ? `Disconnected: ${reason}` : "Disconnected";
@@ -191,6 +195,10 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
   // Loaded when the dialog opens rather than on the click: a browser only
   // allows a pop-up that opens straight from a click, with no waiting between.
   const signup = config.signup;
+  /** What the server still needs before it can offer the sign-up. An older server does not say. */
+  const signupMissing = config.signup_missing?.length
+    ? config.signup_missing
+    : ["WHATSAPP_APP_ID", "WHATSAPP_APP_SECRET", "WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID"];
   useEffect(() => {
     if (!signup) return;
     let cancelled = false;
@@ -455,13 +463,24 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
 
         <div className="modal-body">
           {!config.webhook_ready && (
-            <p className={styles.dialogWarn}>
+            <p className={styles.dialogWarn} role="status">
               <TriangleAlert size={16} aria-hidden="true" />
-              <span>
-                No messages can arrive yet. The server needs the Meta app&apos;s secret and a webhook verify word
-                (<code>WHATSAPP_APP_SECRET</code>, <code>WHATSAPP_WEBHOOK_VERIFY_TOKEN</code>), and the Meta app&apos;s
-                webhook has to point at <code>{config.webhook_path ?? "/webhooks/whatsapp"}</code> on this CRM&apos;s API.
-              </span>
+              {config.relay_known ? (
+                <span>
+                  <strong>No WhatsApp messages are reaching the CRM at the moment.</strong> The WhatsApp bot passes
+                  them on, and it has not been in touch for some minutes. Check that the bot is running and can reach
+                  the CRM. Until then every number here stays empty, whatever it shows.
+                </span>
+              ) : (
+                <span>
+                  <strong>No WhatsApp messages can reach the CRM yet</strong>, so every number here stays empty
+                  whatever it shows. One of two things has to be in place. Either the WhatsApp bot passes messages on
+                  to the CRM, which it is not doing. Or the server holds the Meta app&apos;s secret and a webhook
+                  verify word (<code>WHATSAPP_APP_SECRET</code>, <code>WHATSAPP_WEBHOOK_VERIFY_TOKEN</code>) and the
+                  Meta app&apos;s webhook points at <code>{config.webhook_path ?? "/webhooks/whatsapp"}</code> on this
+                  CRM&apos;s API.
+                </span>
+              )}
             </p>
           )}
           {peopleError && <p className={styles.dialogWarn}><TriangleAlert size={16} aria-hidden="true" /><span>{peopleError}</span></p>}
@@ -486,8 +505,8 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
                             {formatWhatsAppNumber(number.phone)} · {number.kind === "business_app" ? "WhatsApp Business app" : "API line"}
                           </span>
                         </span>
-                        <span className={`${styles.state} ${number.status === "connected" && !isNotLinked(number) ? styles.stateOn : styles.stateOff}`}>
-                          {statusWords(number)}
+                        <span className={`${styles.state} ${number.status === "connected" && !isNotLinked(number) && config.webhook_ready ? styles.stateOn : styles.stateOff}`}>
+                          {statusWords(number, config.webhook_ready)}
                         </span>
                       </div>
 
@@ -558,6 +577,20 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
                               </span>
                             </p>
                           )}
+                          {config.webhook_ready && isQuiet(number) && (
+                            <p className={styles.blockNote}>
+                              Nothing has arrived from this number yet. A message sent to it or from it now should
+                              appear in the inbox within a few seconds.
+                            </p>
+                          )}
+                          {!isNotLinked(number) && number.kind === "business_app" && number.history.status === "refused" && (
+                            <p className={styles.blockNote}>
+                              WhatsApp hands over a phone&apos;s earlier chats once, in the first 24 hours after the
+                              phone is linked to its API. This phone was linked before that, or was asked already, so
+                              only new messages appear here.
+                              {number.history.error ? ` WhatsApp's answer: "${number.history.error}".` : ""}
+                            </p>
+                          )}
                           <div className={styles.numberActions}>
                             {number.status !== "removed" && (
                               <button
@@ -586,7 +619,9 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
                                 <RefreshCw size={13} aria-hidden="true" /> Check again
                               </button>
                             )}
-                            {number.status === "connected" && !isNotLinked(number) && number.kind === "business_app" && ["none", "failed"].includes(number.history.status) && (
+                            {/* Offered again after a refusal: once the owner has disconnected the phone and linked
+                                it again, asking is exactly what brings its earlier chats in. */}
+                            {number.status === "connected" && !isNotLinked(number) && number.kind === "business_app" && !["requested", "syncing", "done"].includes(number.history.status) && (
                               <button
                                 type="button"
                                 className="ds-ghost-btn is-sm"
@@ -623,6 +658,12 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
               Works for a number on the <strong>WhatsApp Business app</strong>. The owner keeps using the app on their
               phone; every chat also appears here. A number on ordinary WhatsApp has to move to the Business app first.
             </p>
+            <p className={styles.blockNote}>
+              <strong>Its chats so far</strong> come in too when the phone is linked with Connect with WhatsApp and
+              the owner agrees on the phone to share them: the last six months, without group chats. WhatsApp hands
+              them over once, in the first 24 hours after linking, so a phone that was linked before brings new
+              messages only.
+            </p>
             {accessFields}
 
             {signup ? (
@@ -637,9 +678,14 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
               </div>
             ) : (
               <p className={styles.blockNote}>
-                One-click connecting appears here once the server has the Meta app&apos;s ID, secret and sign-up
-                configuration (<code>WHATSAPP_APP_ID</code>, <code>WHATSAPP_APP_SECRET</code>,{" "}
-                <code>WHATSAPP_EMBEDDED_SIGNUP_CONFIG_ID</code>). Until then, connect with the number&apos;s ids and a token.
+                <strong>Connect with WhatsApp</strong> appears here once the server has{" "}
+                {signupMissing.map((name, index) => (
+                  <span key={name}>
+                    {index > 0 && (index === signupMissing.length - 1 ? " and " : ", ")}
+                    <code>{name}</code>
+                  </span>
+                ))}
+                . Until then only a phone that is already linked can be added, with its ids and a token.
               </p>
             )}
 

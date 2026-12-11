@@ -32,6 +32,13 @@ MESSAGES = "wa_messages"
 EVENTS = "wa_events"
 CONTACTS = "wa_contacts"
 ORPHAN_STATUSES = "wa_status_orphans"
+RELAY = "wa_relay"
+
+#: Where the Meta app belongs to the WhatsApp bot, Meta delivers every number's
+#: webhooks to the bot, and the bot passes on a copy of those for the inbox's
+#: numbers (`api.py`, "The bot's copy"). The bot asks which numbers those are
+#: about once a minute; having asked this recently is how it is known to be there.
+RELAY_ALIVE_FOR = timedelta(minutes=5)
 
 #: Stamped on every number, chat and message. The CRM serves one agency per
 #: deployment today; the field is here so the day it serves several, the inbox
@@ -89,6 +96,33 @@ def orphan_statuses():
 
 def candidates():
     return get_db()[settings.mongo_candidates_collection]
+
+
+def relay():
+    return get_db()[RELAY]
+
+
+def note_relay_seen() -> None:
+    """The bot has just asked which numbers to pass on, so it is there and passing."""
+    relay().update_one({"_id": "bot"}, {"$set": {"seen_at": now()}}, upsert=True)
+
+
+def relay_alive() -> bool:
+    """Whether the WhatsApp bot is passing this inbox's numbers on at the moment."""
+    row = relay().find_one({"_id": "bot"}) or {}
+    seen = as_utc(row.get("seen_at"))
+    return bool(seen and seen > now() - RELAY_ALIVE_FOR)
+
+
+def relay_known() -> bool:
+    """Whether a WhatsApp bot has ever asked for this inbox's numbers.
+
+    That is what says the Meta app is the bot's: the app's own callback is the
+    bot, and the bot answers whatever reaches it. It stays true while the bot is
+    down for a while, which `relay_alive` does not, and decisions about where a
+    number's messages go at Meta must not flip because the bot restarted.
+    """
+    return relay().find_one({"_id": "bot"}, {"_id": 1}) is not None
 
 
 def ensure_inbox_indexes() -> None:
@@ -311,6 +345,10 @@ def public_number(number: dict, *, manage: bool = False) -> dict:
         row["staff_ids"] = list(number.get("staff_ids") or [])
         row["waba_id"] = number.get("waba_id") or ""
         row["has_token"] = bool(number.get("token_enc"))
+        # WhatsApp's own words when it would not hand the earlier chats over.
+        said = (number.get("history") or {}).get("error")
+        if said:
+            row["history"]["error"] = said
     return row
 
 

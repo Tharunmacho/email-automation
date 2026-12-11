@@ -116,6 +116,41 @@ def store_event(body: str) -> str:
     return event_id
 
 
+def only_ours(payload) -> Optional[dict]:
+    """A delivery cut down to the numbers this inbox holds. None when none of it is.
+
+    For what the bot passes on. The stored copy of a delivery is kept for two
+    weeks, and the bot's Meta app hears every number the agency runs, so
+    anything about a number this CRM was never given is dropped before it is
+    stored rather than ignored afterwards.
+    """
+    if not isinstance(payload, dict) or payload.get("object") != "whatsapp_business_account":
+        return None
+    rows = list(store.numbers().find({"status": {"$ne": store.STATUS_REMOVED}}, {"waba_id": 1}))
+    phones = {str(row["_id"]) for row in rows}
+    accounts = {str(row["waba_id"]) for row in rows if row.get("waba_id")}
+    entries = []
+    for entry in payload.get("entry") or []:
+        if not isinstance(entry, dict):
+            continue
+        kept = []
+        for change in entry.get("changes") or []:
+            if not isinstance(change, dict):
+                continue
+            value = change.get("value") if isinstance(change.get("value"), dict) else {}
+            if change.get("field") == "account_update":
+                info = value.get("waba_info") if isinstance(value.get("waba_info"), dict) else {}
+                if str(info.get("waba_id") or entry.get("id") or "") in accounts:
+                    kept.append(change)
+                continue
+            metadata = value.get("metadata") if isinstance(value.get("metadata"), dict) else {}
+            if str(metadata.get("phone_number_id") or "") in phones:
+                kept.append(change)
+        if kept:
+            entries.append({**entry, "changes": kept})
+    return {**payload, "entry": entries} if entries else None
+
+
 def _claim(event_id: str) -> Optional[dict]:
     current = store.now()
     return store.events().find_one_and_update(
