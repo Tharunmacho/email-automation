@@ -356,6 +356,79 @@ def test_candidate_rows_carry_owner_allocation_verdict_and_callback_times(env):
     assert by_id["bare"]["assigned_staff_id"] == "" and by_id["bare"]["assigned_at"] is None
 
 
+def walk(env, who, limit):
+    """Every page `GET /candidates?after=` hands out to `who`, as lists of ids."""
+    pages, after = [], ""
+    while after is not None:
+        response = env["client"].get("/api/mobile/candidates", params={"limit": limit, "after": after}, headers={"X-Api-Key": token(env, who)})
+        assert response.status_code == 200, response.text
+        body = response.json()
+        pages.append([row["id"] for row in body["items"]])
+        after = body["next"]
+        assert len(pages) < 50, "the walk never ends"
+    return pages
+
+
+def test_after_walks_through_every_candidate_once_whatever_kind_of_id(env):
+    from bson import ObjectId
+
+    for n in range(5):
+        add_candidate(env, f"crm-{n}")
+    # The WhatsApp bot's records are keyed on an ObjectId, not a string.
+    bot_ids = [ObjectId() for _ in range(4)]
+    for _id in bot_ids:
+        add_candidate(env, _id, owner="asha")
+    everyone = sorted([f"crm-{n}" for n in range(5)] + [str(_id) for _id in bot_ids])
+
+    for limit in (1, 2, 3, 4, 5, 8, 9, 10, 2000):
+        pages = walk(env, "kumar", limit)
+        listed = [_id for page in pages for _id in page]
+        assert sorted(listed) == everyone, f"limit {limit}: all of them, none twice"
+        assert all(len(page) == limit for page in pages[:-1]), f"limit {limit}: full pages until the last"
+        assert pages[-1], f"limit {limit}: no empty page to end on"
+
+
+def test_a_walk_stays_within_the_recruiters_own_candidates(env):
+    from bson import ObjectId
+
+    ravis, ashas = ObjectId(), ObjectId()
+    add_candidate(env, "r1")
+    add_candidate(env, "r2")
+    add_candidate(env, ravis)
+    add_candidate(env, "a1", owner="asha")
+    add_candidate(env, ashas, owner="asha")
+    assert walk(env, "ravi", 2) == [["r1", "r2"], [str(ravis)]]
+    assert walk(env, "asha", 1) == [["a1"], [str(ashas)]]
+
+
+def test_a_candidate_edited_part_way_through_a_walk_is_still_listed(env):
+    for n in range(6):
+        add_candidate(env, f"c{n}", updated_at=now() - timedelta(days=n + 1))
+    headers = {"X-Api-Key": token(env, "ravi")}
+    first = env["client"].get("/api/mobile/candidates", params={"limit": 3, "after": ""}, headers=headers).json()
+    # Newest-first paging would now put this one on the page already fetched, and miss it.
+    not_yet_listed = sorted({f"c{n}" for n in range(6)} - {row["id"] for row in first["items"]})[-1]
+    env["db"]["candidates"].update_one({"_id": not_yet_listed}, {"$set": {"updated_at": now()}})
+    second = env["client"].get("/api/mobile/candidates", params={"limit": 3, "after": first["next"]}, headers=headers).json()
+    assert second["next"] is None
+    assert sorted(row["id"] for row in first["items"] + second["items"]) == [f"c{n}" for n in range(6)]
+
+
+def test_without_after_the_phone_gets_the_newest_as_before(env):
+    for n in range(5):
+        add_candidate(env, f"c{n}", updated_at=now() - timedelta(hours=n))
+    body = env["client"].get("/api/mobile/candidates", params={"limit": 3}, headers={"X-Api-Key": token(env, "ravi")}).json()
+    assert [row["id"] for row in body["items"]] == ["c0", "c1", "c2"]
+    assert "next" not in body and body["scope"] == "own"
+
+
+@pytest.mark.parametrize("after", ["c1", "x:c1", "s:", "o:not-an-object-id", "o:"])
+def test_an_after_the_crm_never_handed_out_is_refused(env, after):
+    add_candidate(env, "c1")
+    response = env["client"].get("/api/mobile/candidates", params={"after": after}, headers={"X-Api-Key": token(env, "ravi")})
+    assert response.status_code == 422, response.text
+
+
 def test_a_callback_time_makes_any_candidate_a_task_due_at_that_time(env):
     soon = now() + timedelta(hours=3)
     add_candidate(env, "interviewing", evaluation_status="interviewing", callback_at=soon)
