@@ -27,6 +27,7 @@ import {
   Loader2,
   MessagesSquare,
   PanelRight,
+  PhoneCall,
   Search,
   Settings2,
   Smartphone,
@@ -875,6 +876,19 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
                 <button type="button" className="ds-ghost-btn is-sm" onClick={() => onOpenCandidate(selected.candidate!.id)}>
                   Open profile
                 </button>
+              )}
+              {selected.phone && (
+                // An ordinary phone call, dialled by whatever this device calls
+                // with. A WhatsApp call cannot be placed from here: WhatsApp's
+                // calling API takes only numbers that are not on the Business app.
+                <a
+                  className={styles.iconBtn}
+                  href={`tel:${selected.phone.replace(/[^\d+]/g, "")}`}
+                  title={`Call ${selected.name}`}
+                  aria-label={`Call ${selected.name}`}
+                >
+                  <PhoneCall size={17} />
+                </a>
               )}
               <button
                 type="button"

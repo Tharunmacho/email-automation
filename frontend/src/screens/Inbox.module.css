@@ -533,6 +533,8 @@ button.sectionBar:focus-visible {
   border-radius: var(--radius-sm);
   background: transparent;
   color: var(--text-muted);
+  /* Also worn by a link: the call button. */
+  text-decoration: none;
   cursor: pointer;
 }
 
