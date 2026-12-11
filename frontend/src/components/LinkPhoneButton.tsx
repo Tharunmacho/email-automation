@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react";
 import { createPortal } from "react-dom";
 import { Smartphone, X } from "lucide-react";
 
+import { PhoneAppDownload } from "@/components/PhoneAppQr";
 import { PHONES_CHANGED_EVENT, PhonePairingView, usePhonePairing } from "@/components/PhonePairingQr";
 import { useModalFocus } from "@/components/ui/useModalFocus";
 import { listLinkedPhones } from "@/lib/api";
@@ -13,7 +14,7 @@ import { listLinkedPhones } from "@/lib/api";
  * phone linked. It opens straight onto the QR (the same one as Settings), and
  * goes away once a phone is linked, here or anywhere else.
  */
-export default function LinkPhoneButton({ userId }: { userId: string }) {
+export default function LinkPhoneButton({ userId, isAdmin = false }: { userId: string; isAdmin?: boolean }) {
   // null until known; also when the CRM could not say, so a failed check never nags.
   const [linked, setLinked] = useState<boolean | null>(null);
   const [open, setOpen] = useState(false);
@@ -92,6 +93,7 @@ export default function LinkPhoneButton({ userId }: { userId: string }) {
                 Your work-SIM calls then reach the CRM, and your candidates and callbacks appear on the phone.
                 You can sign a phone out later in Profile &amp; settings.
               </p>
+              <PhoneAppDownload isAdmin={isAdmin} />
             </div>
             <div className="modal-footer">
               <button type="button" className={qr.kind === "linked" ? "modal-submit-btn" : "modal-cancel-btn"} onClick={close}>

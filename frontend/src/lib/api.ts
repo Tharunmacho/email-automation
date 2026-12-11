@@ -2514,6 +2514,36 @@ export function signOutPhone(deviceId: string): Promise<{ status: string }> {
   return request<{ status: string }>(`/api/mobile/devices/${encodeURIComponent(deviceId)}`, { method: "DELETE" });
 }
 
+/**
+ * The PlaceDesk Calls app the CRM hands out: an admin uploads each release, and
+ * the QR opens an install page phones download it from without signing in.
+ */
+export interface PhoneAppInfo {
+  available: boolean;
+  /** The install page the QR opens; empty when the CRM could not tell its own address. */
+  page_url: string;
+  /** SVG data URI of a QR for page_url, ready for an <img>. */
+  qr_svg: string | null;
+  version?: string;
+  version_code?: number;
+  file_name?: string;
+  size?: number;
+  sha256?: string;
+  uploaded_at?: string;
+  uploaded_by?: string;
+}
+
+export function getPhoneAppInfo(): Promise<PhoneAppInfo> {
+  return request<PhoneAppInfo>("/api/mobile/app/info", { cache: "no-store" });
+}
+
+/** Administrators only. The CRM reads the version out of the APK and refuses an older one. */
+export function uploadPhoneApp(file: File): Promise<PhoneAppInfo> {
+  const body = new FormData();
+  body.append("file", file);
+  return request<PhoneAppInfo>("/api/mobile/app", { method: "POST", body });
+}
+
 export interface CountryRow {
   id: string;
   name: string;

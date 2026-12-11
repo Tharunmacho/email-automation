@@ -240,7 +240,7 @@ export default function TopBar({
           <button type="button" className="topbar-icon-btn topbar-mail" aria-label="Open sourcing hub" onClick={() => onNavigate("sourcing")}><Mail size={17} strokeWidth={1.5} /></button>
         )}
         {/* Shown until the signed-in person links the phone app (PlaceDesk Calls). */}
-        <LinkPhoneButton userId={user.id} />
+        <LinkPhoneButton userId={user.id} isAdmin={user.role === "admin"} />
         <CallbackReminder
           nonce={realtimeNonce}
           onOpenCandidate={onOpenCandidate}

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { Loader2, RefreshCw, Smartphone, Unlink } from "lucide-react";
 
+import { PhoneAppDownload } from "@/components/PhoneAppQr";
 import { PhonePairingView, announcePhonesChanged, usePhonePairing } from "@/components/PhonePairingQr";
 import { confirmDialog } from "@/components/ui/ConfirmDialog";
 import { formatDateFull } from "@/lib/format";
@@ -29,7 +30,7 @@ function lastSeen(iso: string | null): string {
  * `PhonePairingQr`), and lists this user's phones so a lost one can be signed
  * out from here.
  */
-export default function LinkPhonePanel({ userId }: { userId: string }) {
+export default function LinkPhonePanel({ userId, isAdmin = false }: { userId: string; isAdmin?: boolean }) {
   const [phones, setPhones] = useState<LinkedPhone[] | null>(null);
   /** A failed read is not "no phone linked": it gets its own state and a retry. */
   const [loadFailed, setLoadFailed] = useState(false);
@@ -81,6 +82,7 @@ export default function LinkPhonePanel({ userId }: { userId: string }) {
       </div>
 
       <PhonePairingView controls={pairing} />
+      <PhoneAppDownload isAdmin={isAdmin} />
 
       <div className="settings-account-foot settings-phone-list">
         <span>Your linked phones</span>

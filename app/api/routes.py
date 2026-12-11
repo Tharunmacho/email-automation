@@ -6264,6 +6264,7 @@ from app.reimbursements import router as reimbursements_router
 from app.mobile_calls import router as mobile_calls_router
 from app.mobile_desk import router as mobile_desk_router
 from app.mobile_pairing import router as mobile_pairing_router
+from app.mobile_app import router as mobile_app_router
 from app.mobile_team import router as mobile_team_router
 from app.call_analytics import router as call_analytics_router
 from app.inbox.api import hooks as inbox_hooks, relay as inbox_relay, router as inbox_router
@@ -6280,6 +6281,8 @@ app.include_router(payroll_router)
 # Calls uploaded by the Call CRM Android app, and the staff views of them.
 app.include_router(mobile_calls_router)
 app.include_router(mobile_pairing_router)
+# The Android app itself, uploaded by an admin, downloaded from a QR.
+app.include_router(mobile_app_router)
 app.include_router(mobile_desk_router)
 app.include_router(mobile_team_router)
 # The administrator's Call Tracking page, read from the same uploads.
