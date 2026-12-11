@@ -451,6 +451,14 @@ def ensure_indexes() -> None:
         [("assigned_staff_id", ASCENDING), ("created_at", DESCENDING)],
         "assigned_staff_created_idx",
     )
+    # The phone app copies a recruiter's whole list, a page at a time in `_id`
+    # order (`GET /api/mobile/candidates?after=`); this serves each page
+    # without sorting.
+    ensure_index(
+        coll,
+        [("assigned_staff_id", ASCENDING), ("_id", ASCENDING)],
+        "assigned_staff_id_walk_idx",
+    )
     # The SLA sweep: assigned, past its deadline, still unopened or unjudged.
     ensure_index(coll, [("assigned_at", ASCENDING)], "assigned_at_idx", sparse=True)
 

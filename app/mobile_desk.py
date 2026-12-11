@@ -16,6 +16,8 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
+from bson import ObjectId
+from bson.errors import InvalidId
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
@@ -166,20 +168,75 @@ def _task_row(item: dict) -> dict:
     }
 
 
+#: The kinds of `_id` a candidate can have, in the order MongoDB sorts them: a string on
+#: records the CRM created, an ObjectId on those the WhatsApp bot wrote.
+_ID_KINDS = ("s", "o")
+_FIRST_OBJECT_ID = ObjectId("0" * 24)
+
+
+def _id_range(kind: str, last: Optional[str]) -> dict:
+    """The `_id`s of one kind after `last` (all of that kind: None). A range only matches ids of its own type."""
+    if kind == "s":
+        return {"$gte": ""} if last is None else {"$gt": last}
+    return {"$gte": _FIRST_OBJECT_ID} if last is None else {"$gt": ObjectId(last)}
+
+
+def _candidate_page(scope: dict, after: str, limit: int) -> tuple[list[dict], Optional[str]]:
+    """One page of the walk through every candidate in `scope`, and where the next page starts.
+
+    The second value is None when this page is the last. The walk is in `_id`
+    order, which never changes for a candidate: one edited while a phone is
+    part-way through is neither missed nor sent twice (by `updated_at` it would
+    jump to the front, behind the pages already fetched). The strings come
+    first and then the ObjectIds, as MongoDB itself orders them.
+    """
+    kind, last = "s", None
+    if after:
+        kind, _, last = after.partition(":")
+        try:
+            if kind not in _ID_KINDS or not last:
+                raise InvalidId(after)
+            _id_range(kind, last)
+        except (InvalidId, TypeError):
+            raise HTTPException(status_code=422, detail="Unknown `after`: send the `next` of the page before.")
+    rows: list[dict] = []
+    for this in _ID_KINDS[_ID_KINDS.index(kind):]:
+        match = {**scope, "_id": _id_range(this, last if this == kind else None)}
+        # One more than asked for says whether anything follows this page.
+        rows += _candidates().find(match, _CANDIDATE_FIELDS).sort("_id", 1).limit(limit + 1 - len(rows))
+        if len(rows) > limit:
+            break
+    if len(rows) <= limit:
+        return rows, None
+    rows = rows[:limit]
+    last_id = rows[-1]["_id"]
+    return rows, f"o:{last_id}" if isinstance(last_id, ObjectId) else f"s:{last_id}"
+
+
 @router.get("/candidates")
 def my_candidates(
     limit: int = Query(default=500, ge=1, le=2000),
+    after: Optional[str] = Query(default=None, max_length=200),
     ctx: dict = Depends(mobile.current_device),
 ) -> dict:
-    """The candidates the device user sees in the CRM, most recently updated first."""
+    """The candidates the device user sees in the CRM.
+
+    With `after`, all of them, a page at a time: `after=` (empty) asks for the
+    first page, and each answer's `next` is the `after` of the page that
+    follows, until `next` is null. The pages are in no order the phone shows;
+    it sorts its own copy.
+
+    Without `after`, only the `limit` most recently updated, newest first:
+    what phones older than 0.3.0 ask for.
+    """
     staff_id = _staff_scope(ctx["user"])
-    rows = (
-        _candidates()
-        .find({} if staff_id is None else {"assigned_staff_id": staff_id}, _CANDIDATE_FIELDS)
-        .sort("updated_at", -1)
-        .limit(limit)
-    )
-    return {"items": [_candidate_row(row) for row in rows], "scope": "own" if staff_id else "all"}
+    scope = {} if staff_id is None else {"assigned_staff_id": staff_id}
+    answer: dict = {"scope": "own" if staff_id else "all"}
+    if after is None:
+        rows = _candidates().find(scope, _CANDIDATE_FIELDS).sort("updated_at", -1).limit(limit)
+    else:
+        rows, answer["next"] = _candidate_page(scope, after, limit)
+    return {"items": [_candidate_row(row) for row in rows], **answer}
 
 
 @router.get("/tasks")
