@@ -22,6 +22,8 @@ import type { CandidateRecord } from "@/types";
 interface InboxDetailsProps {
   chat: InboxChat;
   number: InboxNumber | undefined;
+  /** What the inbox calls that number: its own name, or the staff member whose phone it is. */
+  numberLabel: string;
   /** The candidates this account can read, for linking. Empty when it cannot read any. */
   candidates: CandidateRecord[];
   /** A change to this chat is on its way to the server. */
@@ -65,6 +67,7 @@ function CandidateRow({
 export default function InboxDetails({
   chat,
   number,
+  numberLabel,
   candidates,
   busy,
   onAssign,
@@ -113,7 +116,7 @@ export default function InboxDetails({
 
   const numberWords =
     number?.kind === "business_app"
-      ? `${number.owner_name ? `${number.owner_name}'s phone` : "A staff phone"} on the WhatsApp Business app`
+      ? `${number.owner_name || number.staff_name ? `${number.owner_name || number.staff_name}'s phone` : "A staff phone"} on the WhatsApp Business app`
       : "A WhatsApp API line";
 
   return (
@@ -249,7 +252,7 @@ export default function InboxDetails({
         <p className={styles.numberLine}>
           <Smartphone size={15} aria-hidden="true" />
           <span>
-            <strong>{chat.number_label || formatWhatsAppNumber(number?.phone)}</strong>
+            <strong>{numberLabel || chat.number_label || formatWhatsAppNumber(number?.phone)}</strong>
             <span>{formatWhatsAppNumber(number?.phone)}</span>
           </span>
         </p>

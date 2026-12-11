@@ -49,6 +49,7 @@ import {
   listInboxChats,
   listInboxNumbers,
   markInboxChatRead,
+  numberName,
   updateInboxChat,
   type InboxChat,
   type InboxConfig,
@@ -186,23 +187,42 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
 
   const selectedId = selected?.id ?? null;
 
-  const live = useMemo(() => numbers.filter((number) => number.status !== "removed"), [numbers]);
+  /**
+   * What a number is called on this screen: its own name, else the staff member
+   * whose phone it is. Read among the numbers this account sees, because a name
+   * several of them carry (the business's, usually) tells none of them apart.
+   */
+  const nameOf = useCallback((number: InboxNumber) => numberName(number, numbers), [numbers]);
+
+  /**
+   * The numbers in the order this screen lists them, in the menu and in the
+   * sections alike: the reader's own phone first, then the rest by the name they
+   * are shown under, and, for an administrator, removed numbers last.
+   */
+  const ordered = useMemo(() => {
+    const place = (number: InboxNumber) =>
+      number.status === "removed" ? 2 : number.owner_user_id === user.id ? 0 : 1;
+    return [...numbers].sort(
+      (a, b) =>
+        place(a) - place(b) ||
+        nameOf(a).localeCompare(nameOf(b), undefined, { sensitivity: "base" }) ||
+        a.phone.localeCompare(b.phone),
+    );
+  }, [nameOf, numbers, user.id]);
+  const live = useMemo(() => ordered.filter((number) => number.status !== "removed"), [ordered]);
   /** The number the list is narrowed to, unless that number has gone since it was chosen. */
   const activeNumber = live.some((number) => number.id === numberFilter) ? numberFilter : ALL_NUMBERS;
   /** Several numbers share the list, so each gets a section of its own. */
   const grouped = activeNumber === ALL_NUMBERS && live.length > 1;
   /**
-   * The numbers whose chats are read, in the order their sections appear: the
-   * reader's own phone first, then the rest by name (the server's order). For an
-   * administrator a removed number is among them, last: its chats stay readable
+   * The numbers whose chats are read, in the order their sections appear. For
+   * an administrator a removed number is among them: its chats stay readable
    * until somebody deletes them.
    */
-  const shown = useMemo(() => {
-    if (activeNumber !== ALL_NUMBERS) return numbers.filter((number) => number.id === activeNumber);
-    const place = (number: InboxNumber) =>
-      number.status === "removed" ? 2 : number.owner_user_id === user.id ? 0 : 1;
-    return [...numbers].sort((a, b) => place(a) - place(b));
-  }, [activeNumber, numbers, user.id]);
+  const shown = useMemo(
+    () => (activeNumber === ALL_NUMBERS ? ordered : ordered.filter((number) => number.id === activeNumber)),
+    [activeNumber, ordered],
+  );
   /** As text, so that reading the numbers again does not read every chat again. */
   const shownIds = shown.map((number) => number.id).join(",");
 
@@ -563,7 +583,7 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
       { value: ALL_NUMBERS, label: "All numbers" },
       ...live.map((number) => ({
         value: number.id,
-        label: number.label || formatWhatsAppNumber(number.phone),
+        label: nameOf(number),
         hint: [
           formatWhatsAppNumber(number.phone),
           number.unread ? `${number.unread} unread` : "",
@@ -573,7 +593,7 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
           .join(" · "),
       })),
     ],
-    [live],
+    [live, nameOf],
   );
 
   const disconnected = live.filter((number) => number.status === "disconnected");
@@ -672,7 +692,7 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
         {showNumbers && config && (
           <InboxNumbersDialog
             config={config}
-            numbers={numbers}
+            numbers={ordered}
             onClose={() => setShowNumbers(false)}
             onChanged={() => {
               setNumbersKey((key) => key + 1);
@@ -739,7 +759,7 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
           <p className={styles.listWarn} role="status">
             <TriangleAlert size={14} aria-hidden="true" />
             <span>
-              {disconnected.map((number) => number.label || formatWhatsAppNumber(number.phone)).join(", ")}{" "}
+              {disconnected.map(nameOf).join(", ")}{" "}
               {disconnected.length === 1 ? "is" : "are"} disconnected. New messages on {disconnected.length === 1 ? "it" : "them"} are not arriving.
             </span>
           </p>
@@ -748,7 +768,7 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
           <p className={styles.listWarn} role="status">
             <TriangleAlert size={14} aria-hidden="true" />
             <span>
-              {notLinked.map((number) => number.label || formatWhatsAppNumber(number.phone)).join(", ")}{" "}
+              {notLinked.map(nameOf).join(", ")}{" "}
               {notLinked.length === 1 ? "is" : "are"} not linked to WhatsApp yet, so {notLinked.length === 1 ? "its" : "their"} chats
               are not arriving. {canManage ? "Open Numbers to see what to do." : "An administrator can fix this under Numbers."}
             </span>
@@ -770,7 +790,8 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
           ) : (
             sections.map((number) => {
               const list = lists[number.id] ?? NO_CHATS;
-              const name = number.label || formatWhatsAppNumber(number.phone);
+              const name = nameOf(number);
+              const phone = formatWhatsAppNumber(number.phone);
               const state =
                 number.status === "removed"
                   ? "Removed"
@@ -787,7 +808,7 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
               const heading = (
                 <>
                   <span className={styles.sectionName}>{name}</span>
-                  {number.label && <span className={styles.sectionPhone}>{formatWhatsAppNumber(number.phone)}</span>}
+                  {name !== phone && <span className={styles.sectionPhone}>{phone}</span>}
                   <span className={styles.sectionEnd}>
                     {state && <span className={styles.sectionState}>{state}</span>}
                     {unread > 0 && (
@@ -867,7 +888,10 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
               <span className={styles.who}>
                 <strong>{selected.name}</strong>
                 <span>
-                  {[selected.phone && formatWhatsAppNumber(selected.phone), `on ${selected.number_label || "WhatsApp"}`]
+                  {[
+                    selected.phone && formatWhatsAppNumber(selected.phone),
+                    `on ${(selectedNumber && nameOf(selectedNumber)) || selected.number_label || "WhatsApp"}`,
+                  ]
                     .filter(Boolean)
                     .join(" · ")}
                 </span>
@@ -926,6 +950,7 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
           key={selected.id}
           chat={selected}
           number={selectedNumber}
+          numberLabel={selectedNumber ? nameOf(selectedNumber) : ""}
           candidates={candidates}
           busy={busy}
           onAssign={(userId) => change(updateInboxChat(selected.id, { assigned_to: userId }), "Could not assign the chat.")}
@@ -939,7 +964,7 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
       {showNumbers && config && (
         <InboxNumbersDialog
           config={config}
-          numbers={numbers}
+          numbers={ordered}
           onClose={() => setShowNumbers(false)}
           onChanged={() => {
             setNumbersKey((key) => key + 1);

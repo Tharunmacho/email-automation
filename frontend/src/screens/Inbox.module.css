@@ -688,6 +688,30 @@ button.sectionBar:focus-visible {
   text-decoration: underline;
 }
 
+/* What the bot offered under its words: reply buttons, or the rows of a list.
+   A record of what the person was shown, so they do not look pressable. */
+.choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.3rem;
+  margin: 0.1rem 0;
+  padding: 0;
+  list-style: none;
+}
+
+.choices li {
+  max-width: 100%;
+  padding: 0.1rem 0.55rem;
+  border: 1px solid var(--border-main);
+  border-radius: 999px;
+  background: var(--bg-card);
+  color: var(--text-muted);
+  font-size: 0.74rem;
+  font-weight: 600;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
 .quietLine,
 .mediaNote {
   display: flex;

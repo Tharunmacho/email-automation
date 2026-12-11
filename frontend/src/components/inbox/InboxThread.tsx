@@ -114,9 +114,10 @@ function place(list: InboxMessage[], message: InboxMessage): InboxMessage[] {
   return [...list.slice(0, position), message, ...list.slice(position)];
 }
 
-/** Who wrote an outgoing message, and where: the inbox or the phone itself. */
+/** Who wrote an outgoing message, and where: the inbox, the phone itself, or the bot on the same number. */
 function writerOf(message: InboxMessage): string {
   if (message.direction !== "out") return "";
+  if (message.origin === "bot") return "WhatsApp bot";
   if (message.origin === "inbox") return message.sender_name || "Sent from the CRM";
   const who = message.sender_name ? `${message.sender_name} · ` : "";
   return `${who}from the phone`;
@@ -223,6 +224,7 @@ function Bubble({
   const failed = out && message.status === "failed";
   const writer = writerOf(message);
   const caption = message.media ? message.text : "";
+  const choices = message.revoked ? [] : (message.choices ?? []);
 
   let body: React.ReactNode;
   if (message.revoked) {
@@ -251,6 +253,9 @@ function Bubble({
         <span className={styles.fileName}>{message.text || "Location"}</span>
       </a>
     );
+  } else if (!message.text && choices.length > 0 && message.type !== "unsupported") {
+    // Buttons sent without words above them: the buttons are the message.
+    body = null;
   } else if (message.type === "unsupported" || !message.text) {
     body = (
       <p className={styles.quietLine}>
@@ -268,6 +273,14 @@ function Bubble({
       <div className={`${styles.bubble} ${out ? styles.bubbleOut : styles.bubbleIn} ${failed ? styles.bubbleFailed : ""}`}>
         {writer && <span className={styles.writer}>{writer}</span>}
         {body}
+        {choices.length > 0 && (
+          // A record of what the person was offered, so nothing here is pressable.
+          <ul className={styles.choices} aria-label="Choices offered">
+            {choices.map((choice, index) => (
+              <li key={index}>{choice}</li>
+            ))}
+          </ul>
+        )}
         <span className={styles.meta}>
           {message.edited && !message.revoked && <span>edited</span>}
           <time dateTime={message.at ?? undefined}>{clockOf(message.at)}</time>
@@ -278,10 +291,13 @@ function Bubble({
       {failed && (
         <div className={styles.failure} role="status">
           <span>Not sent{message.error?.message ? `: ${message.error.message}` : "."}</span>
-          <button type="button" className={styles.retry} disabled={retrying} onClick={() => onRetry(message)}>
-            {retrying ? <Loader2 size={13} className="icon-spin" aria-hidden="true" /> : <RotateCcw size={13} aria-hidden="true" />}
-            Try again
-          </button>
+          {/* Only what was written here can be sent again from here: the bot's and the phone's are theirs to repeat. */}
+          {message.origin === "inbox" && (
+            <button type="button" className={styles.retry} disabled={retrying} onClick={() => onRetry(message)}>
+              {retrying ? <Loader2 size={13} className="icon-spin" aria-hidden="true" /> : <RotateCcw size={13} aria-hidden="true" />}
+              Try again
+            </button>
+          )}
         </div>
       )}
     </li>

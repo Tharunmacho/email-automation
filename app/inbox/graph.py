@@ -186,6 +186,23 @@ def send_text(phone_number_id: str, token: str, to: str, body: str, reply_to: Op
     return wamid
 
 
+def message_templates(waba_id: str, token: str, name: str) -> list[dict]:
+    """An account's templates whose name contains `name`, with their wording.
+
+    Meta's `name` is a search, not a lookup, so the caller picks the one it
+    meant. Each row carries `name`, `language` and `components`: the header,
+    body, footer and buttons as they were approved, gaps and all.
+    """
+    body = _request(
+        "GET",
+        f"{waba_id}/message_templates",
+        token=token,
+        params={"name": name, "fields": "name,language,status,parameter_format,components", "limit": 100},
+    )
+    rows = body.get("data")
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
 # --------------------------------------------------------------------------- #
 #  Media
 # --------------------------------------------------------------------------- #

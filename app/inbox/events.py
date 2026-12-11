@@ -10,11 +10,14 @@ it can be run twice without harm:
 
 That is what lets a failed or interrupted event simply be run again by `sweep`.
 
-Five kinds of change arrive, per number:
+Six kinds of change arrive, per number:
 
     messages             what a person wrote to the number, and delivery reports
     smb_message_echoes   what the number's owner sent from the WhatsApp Business
                          app on their phone
+    bot_message_echoes   what the WhatsApp bot sent on the number. Not Meta's:
+                         Meta sends an app no copy of its own messages, so the
+                         bot hands them over itself (`sent.py`)
     history              the chats already on that phone when it was connected
     smb_app_state_sync   the names in that phone's address book
     account_update       the number was disconnected, or came back
@@ -33,7 +36,7 @@ from pymongo.errors import BulkWriteError, DuplicateKeyError
 
 from app.config import settings
 from app.db.users import ADMIN_ROLE
-from app.inbox import graph, store
+from app.inbox import graph, sent, store
 from app.logging_config import get_logger
 
 log = get_logger(__name__)
@@ -49,6 +52,11 @@ MEDIA_TYPES = ("image", "video", "audio", "document", "sticker")
 
 #: Meta's code for "the business chose not to share its chat history".
 HISTORY_DECLINED = 2593109
+
+#: The change the WhatsApp bot makes up for what it sent. Not one of Meta's
+#: fields, and in Meta's envelope all the same, so that it is stored, retried
+#: and filed once exactly like everything else that arrives.
+BOT_ECHOES = "bot_message_echoes"
 
 
 # --------------------------------------------------------------------------- #
@@ -321,6 +329,8 @@ def handle(payload: dict, received_ns: Optional[int] = None) -> None:
                 _messages(number, value, sequence)
             elif field == "smb_message_echoes":
                 _echoes(number, value, sequence)
+            elif field == BOT_ECHOES:
+                _bot_echoes(number, value, sequence)
             elif field == "history":
                 _history(number, value, sequence)
             elif field == "smb_app_state_sync":
@@ -419,8 +429,14 @@ def _chat_for(
 
 
 def refresh_last(chat_id: str) -> None:
-    """Set the chat's last line from its newest message, whatever order they came in."""
-    newest = store.messages().find_one({"chat_id": chat_id}, sort=[("ts", -1), ("seq", -1)])
+    """Set the chat's last line from its newest message, whatever order they came in.
+
+    A quiet message (a template the bot sent, see `_bot_echoes`) is never that
+    message: a chat that holds nothing else has no last line, and is not listed.
+    """
+    newest = store.messages().find_one(
+        {"chat_id": chat_id, "quiet": {"$ne": True}}, sort=[("ts", -1), ("seq", -1)]
+    )
     if not newest:
         return
     store.chats().update_one(
@@ -538,10 +554,13 @@ def _message_doc(
         "ts": _when(message.get("timestamp")),
         "seq": seq,
         "created_at": store.now(),
-        **_content(message),
+        # The bot's own message comes as the request it made, not as a delivery.
+        **(sent.content(number, message, _content) if origin == "bot" else _content(message)),
     }
     if message.get("id"):
         doc["wamid"] = message["id"]
+    if origin == "bot" and doc.get("type") == "template":
+        doc["quiet"] = True
     if direction == "out":
         doc["status"] = status or "sent"
         doc["status_rank"] = store.STATUS_RANK.get(doc["status"], 1)
@@ -620,7 +639,14 @@ def _ingest(
         apply_orphan_status(number, doc)
         doc = store.messages().find_one({"_id": doc["_id"]}) or doc
     _touch_chat(chat["_id"], doc, live=True)
+    if doc.get("quiet") and not _listed(chat["_id"]):
+        return  # The chat is on nobody's screen, and this must not put it there.
     emit_message(number, doc, live=True)
+
+
+def _listed(chat_id: str) -> bool:
+    """Whether the chat shows in the inbox: it does once it has a last line."""
+    return store.chats().find_one({"_id": chat_id, "last_message_at": {"$exists": True}}, {"_id": 1}) is not None
 
 
 def _messages(number: dict, value: dict, sequence: _Sequence) -> None:
@@ -662,6 +688,27 @@ def _echoes(number: dict, value: dict, sequence: _Sequence) -> None:
             continue
         chat = _chat_for(number, store.digits(message.get("to")), message.get("to_user_id"))
         _ingest(number, chat, message, direction="out", origin="phone_app", sequence=sequence)
+
+
+def _bot_echoes(number: dict, value: dict, sequence: _Sequence) -> None:
+    """What the WhatsApp bot sent on this number through Meta's API.
+
+    Each is filed in the chat with the person it went to, as the bot's. The
+    delivery reports Meta sends for it arrive as they do for any message, and
+    find it by WhatsApp's id.
+
+    A template is filed quietly. The bot sends one to start a conversation: a
+    job order to every agent, a nudge to a candidate who went silent. Hundreds
+    go out together and most are never answered, so one does not move its chat
+    up the list, and does not put a chat in the list for someone who has never
+    written. It is there, in its place, when the chat is opened, and the chat
+    appears as soon as the person answers.
+    """
+    for message in value.get("message_echoes") or []:
+        if not isinstance(message, dict):
+            continue
+        chat = _chat_for(number, store.digits(message.get("to")), message.get("to_user_id"))
+        _ingest(number, chat, message, direction="out", origin="bot", sequence=sequence)
 
 
 # --------------------------------------------------------------------------- #

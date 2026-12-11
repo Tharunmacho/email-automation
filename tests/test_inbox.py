@@ -53,6 +53,8 @@ class Meta:
         #: What Meta answers when a phone is asked for its contacts and chats.
         self.fail_sync: graph.GraphError | None = None
         self.files: dict[str, bytes] = {"media-1": b"\x89PNG fake image bytes"}
+        #: The account's message templates as Meta describes them. None: the token may not read them.
+        self.templates: list[dict] | None = None
         self.sent = 0
 
     def request(self, method, path, *, token=None, params=None, json=None):
@@ -69,6 +71,10 @@ class Meta:
             return {"success": True}
         if path.endswith("/phone_numbers"):
             return {"data": [{"id": NUMBER, "display_phone_number": "+91 90000 00001"}]}
+        if path.endswith("/message_templates"):
+            if self.templates is None:
+                raise graph.GraphError("(#10) Application does not have permission for this action", code=10, status=403)
+            return {"data": [row for row in self.templates if params["name"] in row["name"]]}
         if path.endswith("/smb_app_data"):
             if self.fail_sync:
                 raise self.fail_sync
@@ -403,6 +409,38 @@ def test_only_the_owner_people_given_access_and_admins_can_see_a_numbers_chats(e
     assert kumar.get(f"/api/inbox/chats/{chat_id()}/messages").status_code == 404
     assert kumar.post(f"/api/inbox/chats/{chat_id()}/messages", json={"text": "hi"}).status_code == 404
     assert kumar.get("/api/inbox/chats", params={"number": NUMBER}).status_code == 404
+
+
+def test_a_number_is_called_after_the_staff_member_whose_own_phone_number_it_is(env):
+    """Six numbers all read "Adira Enterprises": nobody had been named as the owner of any of them."""
+    connect(env, owner_user_id=None, label="")
+    people = inbox_api.users
+
+    def named() -> str:
+        return as_user(env, "admin").get("/api/inbox/numbers").json()["items"][0]["staff_name"]
+
+    assert named() == "", "nobody's staff record carries this number"
+
+    # Kumar's record has it the way people write a number: no country, a trunk 0, spaces.
+    people.update_user(env["people"]["kumar"].id, phone="090000 00001")
+    assert named() == "Kumar"
+    assert as_user(env, "kumar").get("/api/inbox/numbers").json()["items"] == [], "being named is not being given access"
+
+    # The same digits under another country's code is somebody else's phone.
+    people.update_user(env["people"]["kumar"].id, phone="+971 9000000001")
+    assert named() == ""
+    people.update_user(env["people"]["kumar"].id, phone="+91 90000 00001")
+    assert named() == "Kumar"
+
+    # A record that holds two numbers is read as two numbers.
+    people.update_user(env["people"]["kumar"].id, phone="98400 11111 / 90000 00001")
+    assert named() == "Kumar"
+
+    # Two people on one phone name neither, and someone who has left names nothing.
+    people.update_user(env["people"]["asha"].id, phone="9000000001")
+    assert named() == ""
+    people.update_user(env["people"]["kumar"].id, active=False)
+    assert named() == "Asha"
 
 
 def test_only_an_administrator_can_connect_or_change_a_number(env):
@@ -1019,6 +1057,257 @@ def test_a_reply_refused_for_a_dead_token_marks_the_number_disconnected(env):
     assert failed.json()["status"] == "failed"
     chat = as_user(env, "ravi").get(f"/api/inbox/chats/{chat_id()}").json()
     assert (chat["can_reply"], chat["reason"]) == (False, "number_disconnected")
+
+
+# --------------------------------------------------------------------------- #
+#  What the bot itself sends
+# --------------------------------------------------------------------------- #
+#  Meta tells an app what became of a message it sent and never what it said.
+#  So the bot hands the inbox the request it made of Meta, in Meta's envelope.
+AGENT = "919811111111"
+BOT_TEXT = {"type": "text", "text": {"preview_url": False, "body": "Thanks Priya. Which country are you applying for?"}}
+BOT_BUTTONS = {
+    "type": "interactive",
+    "interactive": {
+        "type": "button",
+        "body": {"text": "Do you have a passport?"},
+        "action": {"buttons": [
+            {"type": "reply", "reply": {"id": "passport_yes", "title": "Yes"}},
+            {"type": "reply", "reply": {"id": "passport_no", "title": "No"}},
+        ]},
+    },
+}
+BOT_LIST = {
+    "type": "interactive",
+    "interactive": {
+        "type": "list",
+        "body": {"text": "Which country?"},
+        "action": {"button": "Choose", "sections": [{"rows": [
+            {"id": "ae", "title": "UAE", "description": "Dubai, Abu Dhabi"},
+            {"id": "sa", "title": "Saudi Arabia"},
+        ]}]},
+    },
+}
+JOB_ORDER = {
+    "type": "template",
+    "template": {
+        "name": "agent_job_order",
+        "language": {"code": "en"},
+        "components": [
+            {"type": "header", "parameters": [{"type": "image", "image": {"link": "https://files.test/poster.png"}}]},
+            {"type": "body", "parameters": [
+                {"type": "text", "text": "Ramesh"}, {"type": "text", "text": "UAE"}, {"type": "text", "text": "Electrician"},
+            ]},
+        ],
+    },
+}
+JOB_ORDER_AT_META = {
+    "name": "agent_job_order",
+    "language": "en",
+    "status": "APPROVED",
+    "parameter_format": "POSITIONAL",
+    "components": [
+        {"type": "HEADER", "format": "IMAGE"},
+        {"type": "BODY", "text": "Hello {{1}},\n\nCountry: {{2}}\nPosition: {{3}}"},
+        {"type": "FOOTER", "text": "Adira Enterprises"},
+        {"type": "BUTTONS", "buttons": [{"type": "QUICK_REPLY", "text": "I have candidates"}]},
+    ],
+}
+
+
+def bot_sent(message: dict, *, wamid: str = "wamid.BOT1", to: str = PRIYA, minutes_ago: float = 0) -> dict:
+    """One message the bot sent: the request it made of Meta, WhatsApp's id for it, and when."""
+    return envelope("bot_message_echoes", {
+        "message_echoes": [{"id": wamid, "to": to, "timestamp": stamp(minutes_ago), **message}],
+    })
+
+
+def a_line_the_bot_works_on(env, monkeypatch):
+    a_server_meta_cannot_reach(env, monkeypatch)
+    bot_asks(env)
+    connect(env)
+
+
+def listed(env, who: str = "ravi") -> list[dict]:
+    return as_user(env, who).get("/api/inbox/chats").json()["items"]
+
+
+def asked_for_templates(env) -> list[dict]:
+    return [asked for verb, path, asked in env["meta"].calls if path == f"{WABA}/message_templates"]
+
+
+def test_what_the_bot_sends_is_in_the_chat_as_the_bots_own(env, monkeypatch):
+    """What was missing: the line showed what people wrote and nothing the bot answered."""
+    a_line_the_bot_works_on(env, monkeypatch)
+    bot_passes_on(env, inbound(minutes_ago=1))
+    env["pushed"].clear()
+
+    assert bot_passes_on(env, bot_sent(BOT_TEXT)).json() == {"received": True, "kept": True}
+    asked, answered = thread(env)
+    assert (answered["direction"], answered["origin"], answered["status"]) == ("out", "bot", "sent")
+    assert answered["text"] == "Thanks Priya. Which country are you applying for?"
+    assert (answered["sender_name"], answered["sender_user_id"]) == ("", None), "the bot's, not the phone owner's"
+
+    chat = listed(env)[0]
+    assert (chat["last_message"]["text"], chat["last_message"]["direction"]) == (answered["text"], "out")
+    assert chat["unread_count"] == 1, "the bot answering is not a person having read it"
+    assert [item["type"] for item in env["pushed"]] == ["inbox_message"]
+
+
+def test_the_choices_the_bot_offered_are_kept_with_its_words(env, monkeypatch):
+    a_line_the_bot_works_on(env, monkeypatch)
+    bot_passes_on(env, inbound(minutes_ago=3))
+    bot_passes_on(env, bot_sent(BOT_BUTTONS, wamid="wamid.BOT-BUTTONS", minutes_ago=2))
+    bot_passes_on(env, bot_sent(BOT_LIST, wamid="wamid.BOT-LIST", minutes_ago=1))
+    where = {"type": "interactive", "interactive": {
+        "type": "location_request_message",
+        "body": {"text": "Share your location to check in."},
+        "action": {"name": "send_location"},
+    }}
+    bot_passes_on(env, bot_sent(where, wamid="wamid.BOT-WHERE"))
+
+    written, *offered = thread(env)
+    assert written["choices"] == []
+    assert [(m["type"], m["text"], m["choices"]) for m in offered] == [
+        ("interactive", "Do you have a passport?", ["Yes", "No"]),
+        ("interactive", "Which country?", ["UAE", "Saudi Arabia"]),
+        ("interactive", "Share your location to check in.", ["Send location"]),
+    ]
+    assert listed(env)[0]["last_message"]["text"] == "Share your location to check in."
+
+
+def test_a_bot_message_gets_its_ticks_from_metas_reports_whichever_arrives_first(env, monkeypatch):
+    a_line_the_bot_works_on(env, monkeypatch)
+    bot_passes_on(env, inbound(minutes_ago=1))
+    # Meta's report can reach the bot, and so the inbox, before the bot's own copy does.
+    bot_passes_on(env, status("wamid.BOT1", "delivered"))
+    bot_passes_on(env, bot_sent(BOT_TEXT))
+    assert thread(env)[-1]["status"] == "delivered"
+    bot_passes_on(env, status("wamid.BOT1", "read"))
+    assert thread(env)[-1]["status"] == "read"
+
+    bot_passes_on(env, bot_sent(BOT_BUTTONS, wamid="wamid.BOT2"))
+    bot_passes_on(env, status("wamid.BOT2", "failed", errors=[{"code": 131026, "title": "Message undeliverable"}]))
+    refused = thread(env)[-1]
+    assert (refused["status"], refused["error"]["code"]) == ("failed", 131026)
+    # It was the bot's to send, so it is not the inbox's to send again.
+    again = as_user(env, "ravi").post(f"/api/inbox/messages/{refused['id']}/retry")
+    assert again.status_code == 409 and again.json()["detail"]["code"] == "not_failed"
+
+
+def test_a_bot_message_handed_over_more_than_once_is_filed_once(env, monkeypatch):
+    a_line_the_bot_works_on(env, monkeypatch)
+    bot_passes_on(env, inbound(minutes_ago=1))
+    for _ in range(3):
+        assert bot_passes_on(env, bot_sent(BOT_TEXT)).status_code == 200
+    assert [m["direction"] for m in thread(env)] == ["in", "out"]
+
+
+def test_a_bot_message_on_a_number_this_inbox_does_not_read_is_not_kept(env, monkeypatch):
+    a_line_the_bot_works_on(env, monkeypatch)
+    elsewhere = bot_sent(BOT_TEXT)
+    elsewhere["entry"][0]["changes"][0]["value"]["metadata"]["phone_number_id"] = "999999999999"
+    assert bot_passes_on(env, elsewhere).json() == {"received": True, "kept": False}
+    assert env["db"][store.MESSAGES].count_documents({}) == 0
+
+
+def test_a_template_reads_as_the_person_received_it_and_meta_is_asked_for_its_words_once(env, monkeypatch):
+    a_line_the_bot_works_on(env, monkeypatch)
+    env["meta"].templates = [{**JOB_ORDER_AT_META, "name": "agent_job_order_details"}, JOB_ORDER_AT_META]
+    bot_passes_on(env, inbound(minutes_ago=5))
+    bot_passes_on(env, bot_sent(JOB_ORDER, wamid="wamid.JOB1"))
+
+    template = thread(env)[-1]
+    assert (template["type"], template["origin"]) == ("template", "bot")
+    assert template["text"] == (
+        "https://files.test/poster.png\n\n"
+        "Hello Ramesh,\n\nCountry: UAE\nPosition: Electrician\n\n"
+        "Adira Enterprises"
+    )
+    assert template["choices"] == ["I have candidates"]
+
+    # A broadcast is one template to everyone it goes to: Meta is asked about it once.
+    bot_passes_on(env, bot_sent(JOB_ORDER, wamid="wamid.JOB2", to=AGENT))
+    assert [asked["name"] for asked in asked_for_templates(env)] == ["agent_job_order"]
+
+
+def test_a_template_meta_will_not_describe_is_shown_by_its_name_and_values(env, monkeypatch):
+    """A token that may not read templates must not cost the inbox the message."""
+    a_line_the_bot_works_on(env, monkeypatch)
+    bot_passes_on(env, inbound(minutes_ago=5))
+    bot_passes_on(env, bot_sent(JOB_ORDER, wamid="wamid.JOB1"))
+    assert thread(env)[-1]["text"] == "Template: agent_job_order\nhttps://files.test/poster.png\nRamesh\nUAE\nElectrician"
+
+    bot_passes_on(env, bot_sent(JOB_ORDER, wamid="wamid.JOB2"))
+    assert len(asked_for_templates(env)) == 1, "Meta is not asked again for every message of a broadcast"
+
+    # Later it is, and from then on the words are Meta's.
+    env["db"][store.TEMPLATES].update_many({}, {"$set": {"asked_at": store.now() - timedelta(minutes=31)}})
+    env["meta"].templates = [JOB_ORDER_AT_META]
+    bot_passes_on(env, bot_sent(JOB_ORDER, wamid="wamid.JOB3"))
+    assert len(asked_for_templates(env)) == 2
+    assert thread(env)[-1]["text"].startswith("https://files.test/poster.png\n\nHello Ramesh,")
+
+    # Words it once gave are kept while it will not give them again.
+    env["db"][store.TEMPLATES].update_many({}, {"$set": {"asked_at": store.now() - timedelta(hours=13)}})
+    env["meta"].templates = None
+    bot_passes_on(env, bot_sent(JOB_ORDER, wamid="wamid.JOB4"))
+    assert len(asked_for_templates(env)) == 3
+    assert thread(env)[-1]["text"].startswith("https://files.test/poster.png\n\nHello Ramesh,")
+
+
+def test_a_broadcast_is_in_each_chat_without_filling_the_list_or_moving_a_chat_up_it(env, monkeypatch):
+    a_line_the_bot_works_on(env, monkeypatch)
+    bot_passes_on(env, inbound(minutes_ago=30))
+    before = listed(env)[0]
+    env["pushed"].clear()
+
+    # To Priya, who has a chat, and to an agent who has never written to this number.
+    bot_passes_on(env, bot_sent(JOB_ORDER, wamid="wamid.JOB-PRIYA"))
+    bot_passes_on(env, bot_sent(JOB_ORDER, wamid="wamid.JOB-AGENT", to=AGENT))
+    bot_passes_on(env, status("wamid.JOB-AGENT", "delivered"))
+
+    chats = listed(env)
+    assert [chat["id"] for chat in chats] == [chat_id()], "no chat appears for someone who never wrote"
+    assert chats[0]["last_message_at"] == before["last_message_at"], "and Priya's has not moved"
+    assert chats[0]["last_message"]["text"] == "Hello, is the Dubai job still open?"
+    assert [m["type"] for m in thread(env)] == ["text", "template"], "it is there when her chat is opened"
+    # Only the chat that can be on a screen is told about.
+    assert [item["chat_id"] for item in env["pushed"] if item["type"] == "inbox_message"] == [chat_id()]
+    assert as_user(env, "ravi").get("/api/inbox/chats", params={"view": "mine"}).json()["items"][0]["id"] == chat_id()
+    assert len(as_user(env, "ravi").get("/api/inbox/chats", params={"view": "mine"}).json()["items"]) == 1
+
+    # The agent answers the job order. Now there is a chat, with the job order above the answer.
+    bot_passes_on(env, inbound("I have two electricians", wamid="wamid.AGENT-IN", sender=AGENT, name="Ramesh Agency"))
+    assert [chat["id"] for chat in listed(env)] == [chat_id(AGENT), chat_id()]
+    answered = thread(env, contact=AGENT)
+    assert [(m["direction"], m["type"], m["status"]) for m in answered] == [("out", "template", "delivered"), ("in", "text", "")]
+
+
+def test_staff_are_told_when_the_bot_has_answered_since_they_last_looked(env, monkeypatch):
+    a_line_the_bot_works_on(env, monkeypatch)
+    bot_passes_on(env, inbound())
+    seen = thread(env)[-1]["id"]
+    bot_passes_on(env, bot_sent(BOT_TEXT))
+
+    response = as_user(env, "ravi").post(
+        f"/api/inbox/chats/{chat_id()}/messages", json={"text": "Yes it is open", "seen": seen},
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"]["message"] == "The WhatsApp bot has just replied. Read it before you send yours."
+    assert not [path for path in env["meta"].paths("POST") if path.endswith("/messages")]
+
+
+def test_a_file_the_bot_sent_by_its_address_is_shown_as_words_with_nothing_to_fetch(env, monkeypatch):
+    a_line_the_bot_works_on(env, monkeypatch)
+    bot_passes_on(env, inbound(minutes_ago=1))
+    by_address = {"type": "document", "document": {"link": "https://files.test/offer.pdf", "caption": "Your offer letter"}}
+    quoting = {**by_address, "context": {"message_id": "wamid.IN1"}}
+    bot_passes_on(env, bot_sent(quoting))
+    last = thread(env)[-1]
+    assert (last["type"], last["media"], last["text"]) == ("document", None, "Your offer letter\nhttps://files.test/offer.pdf")
+    assert last["reply_to"] == "wamid.IN1"
+    assert events.fetch_pending_media() == 0
 
 
 # --------------------------------------------------------------------------- #

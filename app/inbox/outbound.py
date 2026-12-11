@@ -89,7 +89,7 @@ def send_text(
 
     other = _someone_else_replied(chat, sender, seen)
     if other:
-        who = other.get("sender_name") or "Someone"
+        who = "The WhatsApp bot" if other.get("origin") == "bot" else other.get("sender_name") or "Someone"
         where = " from the phone" if other.get("origin") == "phone_app" else ""
         raise SendRefused(
             "someone_replied",

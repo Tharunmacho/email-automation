@@ -25,8 +25,10 @@ import {
   disconnectReasonText,
   finishInboxSignup,
   formatWhatsAppNumber,
+  givenNumberName,
   isNotLinked,
   isQuiet,
+  numberName,
   removeInboxNumber,
   syncInboxNumber,
   updateInboxNumber,
@@ -254,9 +256,23 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
     [label, owner, staff],
   );
 
+  /** What the inbox calls a number: its own name, else the staff member whose phone it is. */
+  const numberNameOf = useCallback((number: InboxNumber) => numberName(number, numbers), [numbers]);
+  /**
+   * The name a number is left with when its name box is empty. The server keeps
+   * the stored name when it is sent none, so an empty box is never sent as it
+   * is. A number with no name of its own keeps what it has. One whose own name
+   * was cleared takes the business's name, which the inbox reads as "none" and
+   * shows as the person whose phone it is.
+   */
+  const unnamedLabel = useCallback(
+    (number: InboxNumber) => (givenNumberName(number, numbers) && number.verified_name.trim()) || number.label,
+    [numbers],
+  );
+
   const connected = useCallback(
     (number: InboxNumber) => {
-      onToast(`${number.label || formatWhatsAppNumber(number.phone)} is connected.`, "success");
+      onToast(`${numberNameOf(number)} is connected.`, "success");
       setLabel("");
       setOwner(SHARED_LINE);
       setStaff([]);
@@ -266,7 +282,7 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
       setFormError("");
       onChanged();
     },
-    [onChanged, onToast],
+    [numberNameOf, onChanged, onToast],
   );
 
   const finishSignup = useCallback(
@@ -360,7 +376,7 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
 
   /** Ask WhatsApp again whether a number that was not linked has been linked since. */
   const recheck = (number: InboxNumber) => {
-    const name = number.label || formatWhatsAppNumber(number.phone);
+    const name = numberNameOf(number);
     if (number.kind === "business_app") {
       run(number.id, () => syncInboxNumber(number.id), `${name} is linked now. Asked the phone for its earlier chats.`);
     } else {
@@ -371,11 +387,13 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
   const saveEdit = () => {
     if (!editing) return;
     const draft = editing;
+    const number = numbers.find((entry) => entry.id === draft.id);
+    const unnamed = number ? unnamedLabel(number) : "";
     run(
       draft.id,
       () =>
         updateInboxNumber(draft.id, {
-          label: draft.label.trim(),
+          label: draft.label.trim() || unnamed,
           owner_user_id: draft.owner === SHARED_LINE ? null : draft.owner,
           staff_ids: draft.staff.filter((id) => id !== draft.owner),
         }).then(() => setEditing(null)),
@@ -384,7 +402,7 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
   };
 
   const remove = (number: InboxNumber) => {
-    const name = number.label || formatWhatsAppNumber(number.phone);
+    const name = numberNameOf(number);
     const sure = window.confirm(
       `Stop using ${name} in the CRM?\n\nThe CRM stops receiving and sending on this number. The chats already here are kept, and the phone carries on working as before.`,
     );
@@ -392,7 +410,7 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
   };
 
   const purge = (number: InboxNumber) => {
-    const name = number.label || formatWhatsAppNumber(number.phone);
+    const name = numberNameOf(number);
     const sure = window.confirm(
       `Delete every chat from ${name}?\n\nAll of this number's chats, messages and files are deleted from the CRM for good. Nothing is deleted from the phone.`,
     );
@@ -418,6 +436,7 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
           placeholder="For example: Ravi's phone, or Gulf hiring line"
           onChange={(event) => setLabel(event.target.value)}
         />
+        <span className="modal-hint">Optional. A staff phone without one goes by that person&apos;s name.</span>
       </label>
       <div className={styles.formPair}>
         <div className="field-group">
@@ -500,7 +519,7 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
                       <div className={styles.numberTop}>
                         <span className={styles.numberIcon}><Smartphone size={17} aria-hidden="true" /></span>
                         <span className={styles.numberText}>
-                          <strong>{number.label || number.verified_name || formatWhatsAppNumber(number.phone)}</strong>
+                          <strong>{numberNameOf(number)}</strong>
                           <span>
                             {formatWhatsAppNumber(number.phone)} · {number.kind === "business_app" ? "WhatsApp Business app" : "API line"}
                           </span>
@@ -518,8 +537,12 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
                               className="modal-input"
                               value={draft.label}
                               maxLength={60}
+                              placeholder={numberName({ ...number, label: unnamedLabel(number) }, numbers)}
                               onChange={(event) => setEditing({ ...draft, label: event.target.value })}
                             />
+                            <span className="modal-hint">
+                              Optional. A staff phone without one goes by that person&apos;s name.
+                            </span>
                           </label>
                           <div className={styles.formPair}>
                             <div className="field-group">
@@ -552,7 +575,11 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
                       ) : (
                         <>
                           <p className={styles.numberFacts}>
-                            {number.owner_name ? `${number.owner_name}'s phone` : "Shared line"}
+                            {number.owner_name
+                              ? `${number.owner_name}'s phone`
+                              : number.staff_name
+                                ? `No owner chosen (the number on ${number.staff_name}'s staff record)`
+                                : "Shared line"}
                             {" · "}
                             {sharedWith.length ? `also open to ${sharedWith.join(", ")}` : "open to nobody else"}
                             {!isNotLinked(number) && historyWords(number) ? ` · ${historyWords(number)}` : ""}
@@ -600,7 +627,9 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
                                 onClick={() =>
                                   setEditing({
                                     id: number.id,
-                                    label: number.label,
+                                    // Empty unless the number has a name of its own: the
+                                    // business's name is not one somebody chose for it.
+                                    label: givenNumberName(number, numbers),
                                     owner: number.owner_user_id ?? SHARED_LINE,
                                     staff: number.staff_ids ?? [],
                                   })

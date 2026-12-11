@@ -37,6 +37,12 @@ export interface InboxNumber {
   owner_user_id: string | null;
   owner_name: string;
   /**
+   * From the list route only: the staff member whose own phone number this
+   * is, going by the phone on their staff record. "" when it is on nobody's
+   * record, or on two people's.
+   */
+  staff_name?: string;
+  /**
    * The import of the chats already on the phone. `refused` is WhatsApp's
    * answer and asking again gets the same one: it hands them over once, in the
    * first 24 hours after a phone is linked. `failed` is a request that did not
@@ -104,9 +110,10 @@ export interface InboxMessage {
   direction: "in" | "out";
   /**
    * Where it was written: by the contact, on the phone itself (`phone_app`),
-   * in this inbox, or before the number was connected (`history`).
+   * in this inbox, by the WhatsApp bot working the same number (`bot`), or
+   * before the number was connected (`history`).
    */
-  origin: "contact" | "phone_app" | "inbox" | "history" | "";
+  origin: "contact" | "phone_app" | "inbox" | "bot" | "history" | "";
   sender_user_id: string | null;
   sender_name: string;
   type: string;
@@ -119,6 +126,8 @@ export interface InboxMessage {
     voice: boolean;
   } | null;
   location: { latitude?: number; longitude?: number; name?: string; address?: string } | null;
+  /** What the bot offered under its words: reply buttons, or the rows of a list. */
+  choices?: string[];
   reaction: string;
   status: InboxMessageStatus;
   error: { code?: number; message?: string } | null;
@@ -302,6 +311,44 @@ export function formatWhatsAppNumber(value: string | null | undefined): string {
     return `+91 ${digits.slice(2, 7)} ${digits.slice(7)}`;
   }
   return `+${digits}`;
+}
+
+/**
+ * The name that is a number's own, or "" when it has none.
+ *
+ * A number saved without a name took the business's verified name from
+ * WhatsApp, and every number of that business carries the same one. That name,
+ * and any name another number in `among` (the numbers the reader sees) carries
+ * as well, tells no number apart, so neither counts as its own.
+ */
+export function givenNumberName(
+  number: Pick<InboxNumber, "id" | "label" | "verified_name">,
+  among: readonly Pick<InboxNumber, "id" | "label">[] = [],
+): string {
+  const label = (number.label ?? "").trim();
+  const same = (other: string | null | undefined) => (other ?? "").trim().toLowerCase() === label.toLowerCase();
+  if (!label || same(number.verified_name)) return "";
+  return among.some((other) => other.id !== number.id && same(other.label)) ? "" : label;
+}
+
+/**
+ * What a number is called on screen: its own name, else the staff member whose
+ * phone it is, else whatever name it has, else the number itself.
+ *
+ * Whose phone it is: the person an administrator named as its owner, and
+ * failing that the person whose staff record carries this number.
+ */
+export function numberName(
+  number: Pick<InboxNumber, "id" | "label" | "verified_name" | "owner_name" | "staff_name" | "phone">,
+  among: readonly Pick<InboxNumber, "id" | "label">[] = [],
+): string {
+  return (
+    givenNumberName(number, among) ||
+    (number.owner_name ?? "").trim() ||
+    (number.staff_name ?? "").trim() ||
+    (number.label ?? "").trim() ||
+    formatWhatsAppNumber(number.phone)
+  );
 }
 
 /** Why the reply box is closed, in the words a recruiter needs. */

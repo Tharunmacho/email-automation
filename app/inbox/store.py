@@ -33,6 +33,8 @@ EVENTS = "wa_events"
 CONTACTS = "wa_contacts"
 ORPHAN_STATUSES = "wa_status_orphans"
 RELAY = "wa_relay"
+#: Meta's wording of the templates the WhatsApp bot sends, by account, name and language.
+TEMPLATES = "wa_templates"
 
 #: Where the Meta app belongs to the WhatsApp bot, Meta delivers every number's
 #: webhooks to the bot, and the bot passes on a copy of those for the inbox's
@@ -100,6 +102,10 @@ def candidates():
 
 def relay():
     return get_db()[RELAY]
+
+
+def templates():
+    return get_db()[TEMPLATES]
 
 
 def note_relay_seen() -> None:
@@ -425,6 +431,8 @@ def public_message(message: dict) -> dict:
             "voice": bool(media.get("voice")),
         } if media else None,
         "location": message.get("location"),
+        # What the bot offered under its words: reply buttons, or the rows of a list.
+        "choices": [str(choice) for choice in message.get("choices") or []],
         "reaction": message.get("reaction") or "",
         "status": message.get("status") or "",
         "error": message.get("error"),
