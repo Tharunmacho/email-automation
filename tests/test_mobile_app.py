@@ -272,6 +272,20 @@ def test_the_qr_points_where_the_crm_reached_the_api(env):
     assert info["page_url"] == "https://api.placedesk.in/api/mobile/app"
 
 
+def test_the_qr_can_name_its_own_address_without_moving_the_phone_api(env, monkeypatch):
+    from app.config import settings
+
+    monkeypatch.setattr(settings, "mobile_app_host", "call.adiragroups.com", raising=False)
+    monkeypatch.setattr(settings, "mobile_api_host", "api.example.test", raising=False)
+    as_session(env, "ravi")
+    info = env["client"].get("/api/mobile/app/info", headers={"host": "backend.sslip.io"}).json()
+    assert info["page_url"] == "https://call.adiragroups.com/api/mobile/app"
+    assert info["qr_svg"] == "data:image/svg+xml,qr-of:https://call.adiragroups.com/api/mobile/app"
+    monkeypatch.setattr(settings, "mobile_app_host", "", raising=False)
+    info = env["client"].get("/api/mobile/app/info", headers={"host": "backend.sslip.io"}).json()
+    assert info["page_url"] == "http://api.example.test/api/mobile/app"
+
+
 @pytest.mark.parametrize("host, proto", [
     ('evil.test/"><script>', "https"),
     ("api.placedesk.in", "javascript"),

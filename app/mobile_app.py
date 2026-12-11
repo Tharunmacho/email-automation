@@ -171,12 +171,15 @@ def read_apk(data: bytes) -> dict:
 def page_url(request: Request) -> str:
     """The install page's address on this server, as phones reach it.
 
-    `MOBILE_API_HOST` when the server sets one; otherwise the address the web
-    CRM called this API on, which for both CRMs is one phones can reach.
-    Empty, and then no QR, when that is not a plain host name.
+    `MOBILE_APP_HOST` when the server sets one (always https), so the QR can
+    name a friendlier address than the API's without moving the phones' API;
+    else `MOBILE_API_HOST`; else the address the web CRM called this API on,
+    which for both CRMs is one phones can reach. Empty, and then no QR, when
+    that is not a plain host name.
     """
-    host = (getattr(settings, "mobile_api_host", "") or request.headers.get("host") or "").strip().lower()
-    scheme = (request.headers.get("x-forwarded-proto") or request.url.scheme).split(",")[0].strip().lower()
+    app_host = (getattr(settings, "mobile_app_host", "") or "").strip().lower()
+    host = (app_host or getattr(settings, "mobile_api_host", "") or request.headers.get("host") or "").strip().lower()
+    scheme = "https" if app_host else (request.headers.get("x-forwarded-proto") or request.url.scheme).split(",")[0].strip().lower()
     if scheme not in ("http", "https"):
         scheme = "https"
     host = host.removesuffix(":443" if scheme == "https" else ":80")

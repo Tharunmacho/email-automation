@@ -887,6 +887,10 @@ class Settings(BaseSettings):
     # The host the phone app is told to use, after the "@" in the "Link phone"
     # QR (app/mobile_pairing.py). Empty: the host the web CRM called the API on.
     mobile_api_host: str = ""
+    # Where the CRM's download QR for the PlaceDesk Calls app points
+    # (https://<host>/api/mobile/app, app/mobile_app.py), e.g. call.adiragroups.com.
+    # Empty: MOBILE_API_HOST, else the host the web CRM called the API on.
+    mobile_app_host: str = ""
     # Seconds between the end of one cycle and the start of the next.
     mail_poll_interval_seconds: int = 60
     # Simultaneous IMAP connections held open *per account*. Connections are
