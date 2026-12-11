@@ -18,6 +18,7 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import CallLink from "@/components/CallLink";
 import BranchSwitch, { sameBranch, useBranches } from "@/components/ui/BranchSwitch";
 import {
   AlertTriangle,
@@ -932,13 +933,14 @@ export default function AdminStaffManagement({
                       </td>
                       <td>
                         {member.phone ? (
-                          <a
+                          <CallLink
                             className="staff-table-phone"
-                            href={`tel:${member.phone.replace(/\s+/g, "")}`}
+                            phone={member.phone}
+                            name={member.name || member.email}
                             onClick={(event) => event.stopPropagation()}
                           >
                             <Phone size={13} /> {member.phone}
-                          </a>
+                          </CallLink>
                         ) : (
                           <span className="ds-quiet">No number</span>
                         )}
@@ -1107,9 +1109,9 @@ export default function AdminStaffManagement({
                   {queueMember?.phone && (
                     <>
                       {" · "}
-                      <a href={`tel:${queueMember.phone.replace(/\s+/g, "")}`}>
+                      <CallLink phone={queueMember.phone} name={queueMember.name || queueMember.email}>
                         {queueMember.phone}
-                      </a>
+                      </CallLink>
                     </>
                   )}
                 </p>

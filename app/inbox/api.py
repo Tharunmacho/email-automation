@@ -45,7 +45,7 @@ from pydantic import BaseModel, Field
 
 from app.api.routes import require_admin, require_page, require_service_key, users
 from app.config import settings
-from app.inbox import events, graph, outbound, store
+from app.inbox import events, graph, outbound, people, store
 from app.logging_config import get_logger
 
 log = get_logger(__name__)
@@ -235,8 +235,9 @@ def _people(number: dict, user: dict) -> list[dict]:
 
 def _public_chats(rows: list[dict], numbers_by_id: dict[str, dict]) -> list[dict]:
     summaries = store.candidate_summaries(row.get("candidate_id") for row in rows)
+    who = people.directory()
     return [
-        store.public_chat(row, numbers_by_id[row["phone_number_id"]], summaries.get(row.get("candidate_id") or ""))
+        store.public_chat(row, numbers_by_id[row["phone_number_id"]], summaries.get(row.get("candidate_id") or ""), who)
         for row in rows
     ]
 
@@ -397,49 +398,17 @@ def unread_summary(user: dict = Depends(inbox_user)) -> dict:
     })}
 
 
-def _staff_phones() -> list[tuple[str, bool, str]]:
-    """Every active person's own phones: the digits, whether they name a country, and whose they are."""
-    found = []
-    for person in users.list_all(include_inactive=False):
-        # The field is free text, and some records hold two numbers in it.
-        for raw in re.split(r"[,;/|\n]|\bor\b", str(person.phone or ""), flags=re.IGNORECASE):
-            raw = raw.strip()
-            # A leading 0 is a trunk prefix (098765 43210), not a country code.
-            bare = (store.digits(raw) or "").lstrip("0")
-            if len(bare) < 8:
-                continue
-            international = raw.startswith("+") or raw.startswith("00") or len(bare) > 10
-            found.append((bare, international, person.name or person.email))
-    return found
-
-
-def _staff_name(number: dict, phones: list[tuple[str, bool, str]]) -> str:
-    """The staff member whose own phone number this WhatsApp number is.
-
-    Read from the phone on each person's staff record, so a number nobody was
-    named the owner of is still called after the person carrying it. A record
-    that names a country has to match in full: the same last digits under
-    another country code is someone else's phone. One without a country fits
-    when the number is it with a country code in front. Two people on one
-    phone name neither.
-    """
-    line = store.digits(number.get("display_phone_number")) or ""
-    names = {
-        name
-        for bare, international, name in phones
-        if (bare == line if international else line.endswith(bare) and len(line) - len(bare) <= 3)
-    }
-    return names.pop() if len(names) == 1 else ""
-
-
 @router.get("/numbers")
 def list_numbers(user: dict = Depends(inbox_user)) -> dict:
     manage = store.is_admin(user)
-    phones = _staff_phones()
+    # Whose phone a number is, from the phone on each person's staff record,
+    # so a number nobody was named the owner of is still called after the
+    # person carrying it (`people.staff_name_for`).
+    phones = people.staff_phones()
     items = []
     for number in store.numbers_for(user):
         row = store.public_number(number, manage=manage)
-        row["staff_name"] = _staff_name(number, phones)
+        row["staff_name"] = people.staff_name_for(number.get("display_phone_number"), phones)
         row["unread"] = sum(
             int(chat.get("unread_count") or 0)
             for chat in store.chats().find(

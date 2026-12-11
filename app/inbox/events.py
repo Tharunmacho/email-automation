@@ -36,7 +36,7 @@ from pymongo.errors import BulkWriteError, DuplicateKeyError
 
 from app.config import settings
 from app.db.users import ADMIN_ROLE
-from app.inbox import graph, sent, store
+from app.inbox import graph, people, sent, store
 from app.logging_config import get_logger
 
 log = get_logger(__name__)
@@ -89,7 +89,7 @@ def chat_payload(chat_id: str, number: dict) -> Optional[dict]:
     candidate = None
     if chat.get("candidate_id"):
         candidate = store.candidate_summaries([chat["candidate_id"]]).get(chat["candidate_id"])
-    return store.public_chat(chat, number, candidate)
+    return store.public_chat(chat, number, candidate, people.directory())
 
 
 def emit_message(number: dict, message: dict, *, live: bool = True) -> None:
@@ -203,7 +203,11 @@ def process_event(event_id: str) -> bool:
 
 
 def sweep(limit: int = 200) -> dict:
-    """Run whatever was left behind: events nobody finished, files not yet fetched."""
+    """Run whatever was left behind: events nobody finished, files not yet fetched.
+
+    And, a few people at a time, the WhatsApp bot's messages from before it
+    handed the inbox a copy of each (`bot_history`).
+    """
     current = store.now()
     waiting = store.events().find(
         {"$or": [
@@ -213,7 +217,15 @@ def sweep(limit: int = 200) -> dict:
         {"_id": 1},
     ).sort("received_at", 1).limit(limit)
     done = sum(1 for row in list(waiting) if process_event(row["_id"]))
-    return {"events": done, "media": fetch_pending_media(), "numbers": check_numbers()}
+    swept = {"events": done, "media": fetch_pending_media(), "numbers": check_numbers()}
+    try:
+        from app.inbox import bot_history  # it files through this module
+
+        swept["bot_history"] = bot_history.backfill()
+    except Exception as err:  # noqa: BLE001 - the inbox's own work comes first; the next sweep tries again
+        log.warning("Could not bring in the WhatsApp bot's earlier messages: %s", err)
+        swept["bot_history"] = 0
+    return swept
 
 
 # --------------------------------------------------------------------------- #

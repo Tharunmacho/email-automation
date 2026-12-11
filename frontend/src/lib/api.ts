@@ -2537,6 +2537,18 @@ export function getPhoneAppInfo(): Promise<PhoneAppInfo> {
   return request<PhoneAppInfo>("/api/mobile/app/info", { cache: "no-store" });
 }
 
+/** A code a phone's camera reads to dial a number: a Call button pressed on a computer (components/CallLink.tsx). */
+export interface DialCode {
+  /** What the phone dials, as a tel: URI. */
+  tel: string;
+  /** SVG data URI of the code, ready for an <img>; null when the CRM cannot draw codes. */
+  qr_svg: string | null;
+}
+
+export function getDialCode(number: string): Promise<DialCode> {
+  return request<DialCode>(`/api/mobile/dial-code?number=${encodeURIComponent(number)}`);
+}
+
 /** Administrators only. The CRM reads the version out of the APK and refuses an older one. */
 export function uploadPhoneApp(file: File): Promise<PhoneAppInfo> {
   const body = new FormData();

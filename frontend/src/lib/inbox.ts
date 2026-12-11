@@ -331,24 +331,43 @@ export function givenNumberName(
   return among.some((other) => other.id !== number.id && same(other.label)) ? "" : label;
 }
 
+/** The staff member whose phone this number is, or "" when the CRM cannot tell. */
+export function numberPerson(number: Pick<InboxNumber, "owner_name" | "staff_name">): string {
+  return (number.owner_name ?? "").trim() || (number.staff_name ?? "").trim();
+}
+
 /**
  * What a number is called on screen: its own name, else the staff member whose
- * phone it is, else whatever name it has, else the number itself.
+ * phone it is, else the number itself.
  *
  * Whose phone it is: the person an administrator named as its owner, and
- * failing that the person whose staff record carries this number.
+ * failing that the person whose staff record carries this number. The
+ * business's name ("Adira Enterprises", which every one of its phones shows on
+ * WhatsApp) is never used: it names nobody. Neither is a name another number
+ * carries too, unless nothing else is known.
  */
 export function numberName(
   number: Pick<InboxNumber, "id" | "label" | "verified_name" | "owner_name" | "staff_name" | "phone">,
-  among: readonly Pick<InboxNumber, "id" | "label">[] = [],
+  among: readonly Pick<InboxNumber, "id" | "label" | "verified_name">[] = [],
 ): string {
+  const label = (number.label ?? "").trim();
+  const business = [number, ...among].some(
+    (other) => label !== "" && (other.verified_name ?? "").trim().toLowerCase() === label.toLowerCase(),
+  );
   return (
     givenNumberName(number, among) ||
-    (number.owner_name ?? "").trim() ||
-    (number.staff_name ?? "").trim() ||
-    (number.label ?? "").trim() ||
+    numberPerson(number) ||
+    (business ? "" : label) ||
     formatWhatsAppNumber(number.phone)
   );
+}
+
+/** Whether a number has neither a name of its own nor a person, so it can only be shown as its number. */
+export function numberIsUnnamed(
+  number: Pick<InboxNumber, "id" | "label" | "verified_name" | "owner_name" | "staff_name">,
+  among: readonly Pick<InboxNumber, "id" | "label" | "verified_name">[] = [],
+): boolean {
+  return !givenNumberName(number, among) && !numberPerson(number);
 }
 
 /** Why the reply box is closed, in the words a recruiter needs. */

@@ -35,6 +35,7 @@ import {
   Clock3,
 } from "lucide-react";
 
+import CallLink from "@/components/CallLink";
 import BranchSwitch, { BranchSelect, sameBranch, useBranches } from "@/components/ui/BranchSwitch";
 import Checkbox from "@/components/ui/Checkbox";
 import Select from "@/components/ui/Select";
@@ -503,9 +504,9 @@ export default function UserManagementScreen({
                         to ring the person in it. */}
                     <td>
                       {user.phone ? (
-                        <a className="um-phone" href={`tel:${user.phone.replace(/\s+/g, "")}`}>
+                        <CallLink className="um-phone" phone={user.phone} name={user.name || user.email}>
                           {user.phone}
-                        </a>
+                        </CallLink>
                       ) : (
                         <span className="um-phone is-empty">—</span>
                       )}

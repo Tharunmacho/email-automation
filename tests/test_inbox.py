@@ -23,7 +23,7 @@ from app.config import settings
 from app.core import security
 from app.db.users import UserRepository, pages_for
 from app.inbox import api as inbox_api
-from app.inbox import events, graph, outbound, store
+from app.inbox import bot_history, events, graph, outbound, store
 
 SECRET = "app-secret-for-tests"
 APP_ID = "2751464248635856"
@@ -441,6 +441,31 @@ def test_a_number_is_called_after_the_staff_member_whose_own_phone_number_it_is(
     assert named() == ""
     people.update_user(env["people"]["kumar"].id, active=False)
     assert named() == "Asha"
+
+
+def test_a_chat_with_a_colleague_is_called_after_them_and_never_by_the_business_name(env):
+    """Every phone of the agency shows the business's name on WhatsApp, so chats
+    with colleagues all read "Adira Enterprises" (here the stand-in business is
+    "Ravi Recruiter")."""
+    connect(env)
+    inbox_api.users.update_user(env["people"]["kumar"].id, phone="+91 98111 22222")
+    # Another of the agency's numbers, with the person whose phone it is chosen.
+    store.numbers().insert_one({
+        "_id": "222000000000001", "display_phone_number": "919833344444", "label": "Ravi Recruiter",
+        "verified_name": "Ravi Recruiter", "owner_name": "Asha", "status": "connected",
+    })
+
+    deliver(env, inbound("Can you take my 3 pm call?", sender="919811122222", name="Ravi Recruiter", wamid="wamid.K1"))
+    assert env["pushed"][-1]["chat"]["name"] == "Kumar", "the live update names them too"
+    deliver(env, inbound("Sending you two CVs", sender="919833344444", name="Ravi Recruiter", wamid="wamid.A1"))
+    deliver(env, inbound("Is the Dubai job open?", sender=PRIYA, name="Ravi Recruiter", wamid="wamid.P1"))
+    deliver(env, inbound("Hello", sender="919844455555", name="Meena", wamid="wamid.M1"))
+
+    names = {chat["phone"]: chat["name"] for chat in listed(env)}
+    assert names["+919811122222"] == "Kumar", "the phone on their staff record"
+    assert names["+919833344444"] == "Asha", "one of the inbox's own numbers, by whose phone it is"
+    assert names[f"+{PRIYA}"] == f"+{PRIYA}", "the business's own name names nobody: the number does"
+    assert names["+919844455555"] == "Meena", "anyone else keeps their WhatsApp name"
 
 
 def test_only_an_administrator_can_connect_or_change_a_number(env):
@@ -1308,6 +1333,168 @@ def test_a_file_the_bot_sent_by_its_address_is_shown_as_words_with_nothing_to_fe
     assert (last["type"], last["media"], last["text"]) == ("document", None, "Your offer letter\nhttps://files.test/offer.pdf")
     assert last["reply_to"] == "wamid.IN1"
     assert events.fetch_pending_media() == 0
+
+
+# --------------------------------------------------------------------------- #
+#  What the bot sent before it handed the inbox copies
+# --------------------------------------------------------------------------- #
+#  The bot keeps its conversation with each person and every job order it sent
+#  an agent; `bot_history` asks it for them, one person at a time.
+class Bot:
+    """The WhatsApp bot's API as `bot_history` reads it: the numbers it sends from, and what it said to whom."""
+
+    def __init__(self):
+        self.lines = [NUMBER]
+        self.said: dict[str, list[dict]] = {}
+        self.asked: list[str] = []
+        #: Not answering about people (its list of numbers still loads).
+        self.down = False
+        #: A bot from before the route existed: 404 on all of it.
+        self.old = False
+
+    def get(self, path: str):
+        self.asked.append(path)
+        if self.old:
+            return None
+        if path == bot_history.HISTORY_PATH:
+            return {"lines": self.lines}
+        if self.down:
+            raise bot_history.BotHistoryError("could not reach the bot: URLError")
+        wa_id = path.rsplit("/", 1)[1]
+        return {"waId": wa_id, "lines": self.lines, "messages": self.said.get(wa_id, [])}
+
+    def people_asked(self) -> list[str]:
+        return [path.rsplit("/", 1)[1] for path in self.asked if path != bot_history.HISTORY_PATH]
+
+
+@pytest.fixture
+def bot(env, monkeypatch):
+    fake = Bot()
+    monkeypatch.setattr(settings, "wa_bot_url", "https://bot.test")
+    monkeypatch.setattr(settings, "wa_bot_api_key", "bot-api-key")
+    monkeypatch.setattr(bot_history, "_get", fake.get)
+    monkeypatch.setattr(bot_history, "_idle_until", 0.0)
+    return fake
+
+
+def said_at(minutes_ago: float) -> str:
+    """A time as the bot gives it: milliseconds."""
+    return str(int((datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).timestamp() * 1000))
+
+
+def they_wrote(wamid: str, minutes_ago: float) -> dict:
+    return {"direction": "in", "id": wamid, "timestamp": said_at(minutes_ago)}
+
+
+def bot_answered(text: str, wamid: str, minutes_ago: float, to: str = PRIYA) -> dict:
+    return {"direction": "out", "id": wamid, "to": to, "timestamp": said_at(minutes_ago),
+            "type": "text", "text": {"body": text}}
+
+
+def test_the_bots_earlier_answers_are_brought_into_the_chat_they_answered(env, monkeypatch, bot):
+    """What was missing: the chats showed what people wrote before the copy began, and none of the bot's answers."""
+    a_line_the_bot_works_on(env, monkeypatch)
+    bot_passes_on(env, inbound("Is the Dubai job open?", wamid="wamid.IN1", minutes_ago=50))
+    bot_passes_on(env, inbound("I am an electrician", wamid="wamid.IN2", minutes_ago=40))
+    bot_passes_on(env, status("wamid.OLD2", "read"))  # Meta's report came in; the message never did
+    as_user(env, "ravi").post(f"/api/inbox/chats/{chat_id()}/read")
+    env["pushed"].clear()
+    bot.said[PRIYA] = [
+        they_wrote("wamid.IN1", 50),
+        bot_answered("Thanks Priya. Which country are you applying for?", "wamid.OLD1", 49.9),
+        they_wrote("wamid.IN2", 40),
+        bot_answered("Do you have a passport?", "wamid.OLD2", 39.9),
+        # Written to a number this inbox does not read: neither it nor the answer to it is here.
+        they_wrote("wamid.ELSEWHERE", 30),
+        bot_answered("Please send your CV", "wamid.OLD3", 29.9),
+    ]
+
+    assert events.sweep()["bot_history"] == 2
+    shown = thread(env)
+    assert [(m["direction"], m["text"]) for m in shown] == [
+        ("in", "Is the Dubai job open?"),
+        ("out", "Thanks Priya. Which country are you applying for?"),
+        ("in", "I am an electrician"),
+        ("out", "Do you have a passport?"),
+    ]
+    assert [(m["origin"], m["sender_name"]) for m in shown if m["direction"] == "out"] == [("bot", ""), ("bot", "")]
+    assert shown[-1]["status"] == "read", "the report that came first is applied"
+
+    chat = listed(env)[0]
+    assert chat["unread_count"] == 0, "the bot's answers are not something new to read"
+    assert chat["last_message"]["text"] == "Do you have a passport?", "it was the last thing said"
+    assert {(item["type"], item.get("live")) for item in env["pushed"] if item["type"] == "inbox_message"} == {
+        ("inbox_message", False)
+    }, "open screens place them without announcing them"
+
+    # Each person is asked about once.
+    assert bot.people_asked() == [PRIYA]
+    monkeypatch.setattr(bot_history, "_idle_until", 0.0)
+    assert events.sweep()["bot_history"] == 0
+    assert bot.people_asked() == [PRIYA]
+
+
+def test_job_orders_sent_before_the_copy_began_are_in_the_agents_chat_quietly(env, monkeypatch, bot):
+    a_line_the_bot_works_on(env, monkeypatch)
+    env["meta"].templates = [JOB_ORDER_AT_META]
+    bot_passes_on(env, inbound("Hello", wamid="wamid.P-IN", minutes_ago=5))
+    bot_passes_on(env, inbound("I have two electricians", wamid="wamid.AGENT-IN", sender=AGENT, name="Ramesh Agency",
+                               minutes_ago=30))
+    before = {chat["id"]: chat["last_message_at"] for chat in listed(env)}
+    # A job order says which number it left from; agents' own messages are not in the bot's conversations.
+    bot.said[AGENT] = [{"direction": "out", "id": "wamid.JOB-OLD", "to": AGENT, "timestamp": said_at(60 * 24),
+                        "line": NUMBER, **JOB_ORDER}]
+
+    assert events.sweep()["bot_history"] == 1
+    shown = thread(env, contact=AGENT)
+    assert [(m["direction"], m["type"], m["origin"]) for m in shown] == [
+        ("out", "template", "bot"), ("in", "text", shown[1]["origin"]),
+    ]
+    assert "Electrician" in shown[0]["text"], "the job order reads as the agent received it"
+    assert {chat["id"]: chat["last_message_at"] for chat in listed(env)} == before, "no chat moved"
+    assert sorted(bot.people_asked()) == sorted([PRIYA, AGENT])
+
+
+def test_only_chats_on_the_bots_own_numbers_are_asked_about(env, monkeypatch, bot):
+    connect(env)
+    deliver(env, inbound())
+    bot.lines = ["999000000000001"]  # the bot sends from another number altogether
+
+    assert events.sweep()["bot_history"] == 0
+    assert bot.people_asked() == []
+    assert store.chats().find_one({"_id": chat_id()}).get("bot_history_at") is None
+
+
+def test_a_bot_that_does_not_answer_is_asked_again_later_and_nothing_is_marked_done(env, monkeypatch, bot):
+    a_line_the_bot_works_on(env, monkeypatch)
+    bot_passes_on(env, inbound(wamid="wamid.IN1", minutes_ago=5))
+    bot.said[PRIYA] = [they_wrote("wamid.IN1", 5), bot_answered("Thanks", "wamid.OLD1", 4.9)]
+    bot.down = True
+
+    assert events.sweep()["bot_history"] == 0
+    held = store.chats().find_one({"_id": chat_id()})
+    assert held.get("bot_history_at") is None and held["bot_history_due"] > store.now()
+
+    bot.down = False
+    monkeypatch.setattr(bot_history, "_idle_until", 0.0)
+    assert events.sweep()["bot_history"] == 0, "not before its time"
+    store.chats().update_one({"_id": chat_id()}, {"$set": {"bot_history_due": store.now() - timedelta(minutes=1)}})
+    monkeypatch.setattr(bot_history, "_idle_until", 0.0)
+    assert events.sweep()["bot_history"] == 1
+    assert [m["text"] for m in thread(env)] == ["Hello, is the Dubai job still open?", "Thanks"]
+    assert listed(env)[0]["last_message"]["text"] == "Thanks", "the list shows the bot's answer as the last thing said"
+
+
+def test_a_bot_too_old_to_say_is_left_alone(env, monkeypatch, bot):
+    a_line_the_bot_works_on(env, monkeypatch)
+    bot_passes_on(env, inbound())
+    bot.old = True
+
+    assert events.sweep()["bot_history"] == 0
+    assert bot.asked == [bot_history.HISTORY_PATH], "asked which numbers it sends from, and nothing more"
+    monkeypatch.setattr(bot_history, "_idle_until", 0.0)
+    events.sweep()
+    assert bot.asked == [bot_history.HISTORY_PATH], "and not again before it is due"
 
 
 # --------------------------------------------------------------------------- #

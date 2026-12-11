@@ -25,6 +25,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
+import CallLink from "@/components/CallLink";
 import Select from "@/components/ui/Select";
 import MultiSelect from "@/components/ui/MultiSelect";
 import Combobox from "@/components/ui/Combobox";
@@ -831,9 +832,9 @@ export default function SourcingHub({ onActivity }: SourcingHubProps) {
           <span className="sh-table-contact">
             <strong title={primaryContact.name}>{primaryContact.name || "No contact name"}</strong>
             {hasValue(primaryContact.phone) ? (
-              <a className="sh-link" href={`tel:${primaryContact.phone.replace(/\s+/g, "")}`} title={primaryContact.phone}>
+              <CallLink className="sh-link" phone={primaryContact.phone} name={primaryContact.name} title={primaryContact.phone}>
                 <Phone size={12} /> {primaryContact.phone}
-              </a>
+              </CallLink>
             ) : (
               <small>No phone provided</small>
             )}

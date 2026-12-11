@@ -34,6 +34,7 @@ import {
   Send,
 } from "lucide-react";
 
+import CallLink from "@/components/CallLink";
 import CandidateMatchPanel from "@/components/matching/CandidateMatchPanel";
 import JobOrderTermsFields, { JobOrderTermsSpecs, cleanTerms, termsDraft, type TermsDraft } from "@/components/jobOrders/JobOrderTermsFields";
 import WebsiteListingFields, { cleanWebsite, websiteDefaults } from "@/components/jobOrders/WebsiteListingFields";
@@ -1565,10 +1566,10 @@ export default function JobOrders({
                   </a>
                 )}
                 {profile.phone && (
-                  <a href={`tel:${profile.phone.replace(/\s+/g, "")}`}>
+                  <CallLink phone={profile.phone} name={name}>
                     <Phone size={12} />
                     {profile.phone}
-                  </a>
+                  </CallLink>
                 )}
                 {profile.location && (
                   <span title={profile.location}>

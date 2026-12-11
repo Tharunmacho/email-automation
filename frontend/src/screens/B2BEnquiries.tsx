@@ -26,6 +26,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
+import CallLink from "@/components/CallLink";
 import StatTile, { type StatTone } from "@/components/ui/StatTile";
 import Select from "@/components/ui/Select";
 import DatePicker from "@/components/ui/DatePicker";
@@ -931,9 +932,9 @@ function EnquiryDialog({
     {
       label: "Phone",
       value: hasValue(enquiry.phone) ? (
-        <a className="sh-link" href={`tel:${(enquiry.phone || "").replace(/\s+/g, "")}`}>
+        <CallLink className="sh-link" phone={enquiry.phone || ""} name={enquiry.contact_name || enquiry.company_name}>
           {enquiry.phone}
-        </a>
+        </CallLink>
       ) : null,
     },
     {

@@ -34,6 +34,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 
+import CallLink from "@/components/CallLink";
 import InboxDetails from "@/components/inbox/InboxDetails";
 import InboxNumbersDialog from "@/components/inbox/InboxNumbersDialog";
 import InboxThread from "@/components/inbox/InboxThread";
@@ -49,6 +50,7 @@ import {
   listInboxChats,
   listInboxNumbers,
   markInboxChatRead,
+  numberIsUnnamed,
   numberName,
   updateInboxChat,
   type InboxChat,
@@ -597,6 +599,8 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
   );
 
   const disconnected = live.filter((number) => number.status === "disconnected");
+  /** Numbers shown only as their phone number: nobody said whose phone they are, and no staff record has them. */
+  const unnamed = live.filter((number) => numberIsUnnamed(number, numbers));
   /** Saved here, but WhatsApp has not linked them to its API: nothing arrives. */
   const notLinked = live.filter(isNotLinked);
   /** No WhatsApp message can reach the server at all, whatever each number says. */
@@ -774,6 +778,19 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
             </span>
           </p>
         )}
+        {canManage && unnamed.length > 0 && (
+          <p className={styles.listWarn} role="status">
+            <Smartphone size={14} aria-hidden="true" />
+            <span>
+              {unnamed.length === 1
+                ? `${formatWhatsAppNumber(unnamed[0].phone)} has no name: the CRM doesn't know whose phone it is.`
+                : `${unnamed.length} numbers have no name: the CRM doesn't know whose phones they are.`}{" "}
+              Open <button type="button" className={styles.noteLink} onClick={() => setShowNumbers(true)}>Numbers</button>,
+              press Edit and choose the staff member under &ldquo;Whose phone is it?&rdquo;, or, for a shared line,
+              type its name under &ldquo;Name shown in the inbox&rdquo;.
+            </span>
+          </p>
+        )}
 
         <div className={`${styles.chats} ${chatsLoading && total ? styles.stale : ""}`}>
           {chatsLoading && !total ? (
@@ -902,17 +919,18 @@ export default function InboxScreen({ user, candidates, onOpenCandidate, onToast
                 </button>
               )}
               {selected.phone && (
-                // An ordinary phone call, dialled by whatever this device calls
-                // with. A WhatsApp call cannot be placed from here: WhatsApp's
+                // An ordinary phone call: dialled on a phone, handed to one from a
+                // computer (CallLink). A WhatsApp call cannot be placed from here: WhatsApp's
                 // calling API takes only numbers that are not on the Business app.
-                <a
+                <CallLink
                   className={styles.iconBtn}
-                  href={`tel:${selected.phone.replace(/[^\d+]/g, "")}`}
+                  phone={formatWhatsAppNumber(selected.phone)}
+                  name={selected.name}
                   title={`Call ${selected.name}`}
                   aria-label={`Call ${selected.name}`}
                 >
                   <PhoneCall size={17} />
-                </a>
+                </CallLink>
               )}
               <button
                 type="button"

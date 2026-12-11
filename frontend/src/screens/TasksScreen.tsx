@@ -15,6 +15,7 @@ import {
   UserCheck,
 } from "lucide-react";
 
+import CallLink from "@/components/CallLink";
 import Select from "@/components/ui/Select";
 import { completeCallbackAPI, listTasksAPI, type CallbackTask, type CallbackTasksResponse } from "@/lib/api";
 import { formatDayLong, initialsOf } from "@/lib/format";
@@ -410,10 +411,10 @@ export default function TasksScreen({
                           so the call can be placed from the row on a phone. */}
                       <td onClick={(event) => event.stopPropagation()}>
                         {task.phone ? (
-                          <a className="tasks-phone" href={`tel:${task.phone.replace(/\s+/g, "")}`}>
+                          <CallLink className="tasks-phone" phone={task.phone} name={task.candidate_name}>
                             <Phone size={12} />
                             {task.phone}
-                          </a>
+                          </CallLink>
                         ) : (
                           <span className="ds-quiet">No number on file</span>
                         )}

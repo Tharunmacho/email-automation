@@ -19,6 +19,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
+import CallLink from "@/components/CallLink";
 import DateTimePicker from "@/components/ui/DateTimePicker";
 import {
   callRecordingUrl,
@@ -223,9 +224,9 @@ export default function CandidateCallback({
           </p>
         </div>
         {telNumber && (
-          <a className="db-btn" href={`tel:${telNumber}`}>
+          <CallLink className="db-btn" phone={phone || telNumber} name={candidateName}>
             <Phone size={14} /> Call {phone}
-          </a>
+          </CallLink>
         )}
       </div>
 

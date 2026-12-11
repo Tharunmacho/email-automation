@@ -297,3 +297,34 @@ def test_a_strange_host_or_scheme_never_reaches_the_qr(env, host, proto):
         assert info["page_url"] == "https://api.placedesk.in/api/mobile/app"
     else:
         assert info["qr_svg"] is None
+
+
+# --------------------------------------------------------------------------- #
+#  A Call button pressed on a computer
+# --------------------------------------------------------------------------- #
+@pytest.mark.parametrize(
+    ("written", "dialled"),
+    [
+        ("+91 98765 43210", "tel:+919876543210"),  # a chat's number, with its country
+        ("919876543210", "tel:+919876543210"),  # the same, stored as digits
+        ("98765 43210", "tel:9876543210"),  # a candidate's number as typed: dialled as local
+        ("(044) 2345-6789", "tel:04423456789"),
+    ],
+)
+def test_a_call_from_a_computer_is_handed_to_a_phone_as_a_code_its_camera_reads(env, written, dialled):
+    """A computer cannot ring anyone: what was missing for administrators, who work at one."""
+    for who in ("admin", "ravi"):
+        as_session(env, who)
+        found = env["client"].get("/api/mobile/dial-code", params={"number": written})
+        assert found.status_code == 200, found.text
+        assert found.json() == {"tel": dialled, "qr_svg": f"data:image/svg+xml,qr-of:{dialled}"}
+
+
+@pytest.mark.parametrize("written", ["", "call me", "12345", "+91 98765 43210 ext 5", "1" * 16, "tel:+919876543210"])
+def test_only_a_phone_number_becomes_a_dial_code(env, written):
+    as_session(env, "ravi")
+    assert env["client"].get("/api/mobile/dial-code", params={"number": written}).status_code == 422
+
+
+def test_a_dial_code_needs_a_crm_session(env):
+    assert env["client"].get("/api/mobile/dial-code", params={"number": "+919876543210"}).status_code == 401

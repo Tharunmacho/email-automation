@@ -177,6 +177,25 @@
   margin-top: 0.15rem;
 }
 
+/* A button that reads as a link inside a note's sentence. */
+.noteLink {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.noteLink:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+  border-radius: 2px;
+}
+
 .chats {
   flex: 1;
   min-height: 0;

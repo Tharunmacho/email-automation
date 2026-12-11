@@ -358,13 +358,25 @@ def public_number(number: dict, *, manage: bool = False) -> dict:
     return row
 
 
-def display_name(chat: dict, candidate: Optional[dict] = None) -> str:
-    """The name a recruiter would know this person by, best first."""
+def display_name(chat: dict, candidate: Optional[dict] = None, people=None) -> str:
+    """The name a recruiter would know this person by, best first.
+
+    `people` (`people.Directory`) knows the agency's own phones. A chat with a
+    colleague is called after them, and a name that is only the business's own
+    ("Adira Enterprises", which every one of its phones shows on WhatsApp) is
+    passed over: it would name every colleague the same.
+    """
     phone = f"+{chat['wa_id']}" if chat.get("wa_id") else ""
+
+    def personal(name) -> str:
+        name = str(name or "").strip()
+        return "" if people is not None and people.is_business_name(name) else name
+
     return (
-        chat.get("contact_name")
+        personal(chat.get("contact_name"))
+        or (people.name_for(chat.get("wa_id")) if people is not None else "")
         or (candidate or {}).get("name")
-        or chat.get("profile_name")
+        or personal(chat.get("profile_name"))
         or (f"@{chat['username']}" if chat.get("username") else "")
         or phone
         or "WhatsApp user"
@@ -386,13 +398,13 @@ def reply_state(chat: dict, number: dict) -> dict:
     return {"can_reply": True, "reason": "", "window_expires_at": iso(expires)}
 
 
-def public_chat(chat: dict, number: dict, candidate: Optional[dict] = None) -> dict:
+def public_chat(chat: dict, number: dict, candidate: Optional[dict] = None, people=None) -> dict:
     last = chat.get("last_message") or {}
     return {
         "id": chat["_id"],
         "number_id": chat["phone_number_id"],
         "number_label": number.get("label") or number.get("display_phone_number") or "",
-        "name": display_name(chat, candidate),
+        "name": display_name(chat, candidate, people),
         "phone": f"+{chat['wa_id']}" if chat.get("wa_id") else "",
         "profile_name": chat.get("profile_name") or "",
         "contact_name": chat.get("contact_name") or "",

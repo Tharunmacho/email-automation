@@ -28,6 +28,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 
+import CallLink from "@/components/CallLink";
 import DatePicker from "@/components/ui/DatePicker";
 import Select from "@/components/ui/Select";
 import {
@@ -1220,9 +1221,9 @@ export default function CallTrackingScreen({ onOpenCandidate }: CallTrackingScre
                         <small>waiting</small>
                       </span>
                       {row.phone_number && (
-                        <a className="ds-act" href={`tel:${row.phone_number.replace(/\s+/g, "")}`} title={`Call ${who}`} aria-label={`Call ${who}`}>
+                        <CallLink className="ds-act" phone={row.phone_number} name={who} title={`Call ${who}`} aria-label={`Call ${who}`}>
                           <PhoneCall size={14} />
-                        </a>
+                        </CallLink>
                       )}
                     </li>
                   );

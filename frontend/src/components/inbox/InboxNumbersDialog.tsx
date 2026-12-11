@@ -579,7 +579,9 @@ export default function InboxNumbersDialog({ config, numbers, onClose, onChanged
                               ? `${number.owner_name}'s phone`
                               : number.staff_name
                                 ? `No owner chosen (the number on ${number.staff_name}'s staff record)`
-                                : "Shared line"}
+                                : givenNumberName(number, numbers)
+                                  ? "Shared line"
+                                  : "Whose phone? Nobody chosen, so the inbox shows only the number"}
                             {" · "}
                             {sharedWith.length ? `also open to ${sharedWith.join(", ")}` : "open to nobody else"}
                             {!isNotLinked(number) && historyWords(number) ? ` · ${historyWords(number)}` : ""}

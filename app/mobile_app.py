@@ -14,6 +14,11 @@ signs in only with a QR from "Link your phone".
 
 All of it is under `/api/mobile/`, the paths phones can reach (for Adira, the
 backend's own address, as `crm.adiragroups.com` admits office PCs only).
+
+Also here, because it is the other QR a phone reads off the CRM's screen:
+`GET /api/mobile/dial-code`, the code a Call button shows on a computer. A
+computer cannot ring anyone, so the number is handed to the phone on the desk:
+its camera reads the code and opens the dialler with the number in it.
 """
 from __future__ import annotations
 
@@ -235,6 +240,32 @@ def _info(release: Optional[dict], request: Request) -> dict:
 def app_info(request: Request, user: dict = Depends(current_user)) -> dict:
     """The app the CRM hands out, and the QR that opens its install page, for anyone signed in to the web CRM."""
     return _info(_current(), request)
+
+
+#: What a Call button may be asked to dial: a phone number as people write one.
+_DIALABLE = re.compile(r"^\+?[\d\s().-]{6,40}$")
+
+
+@router.get("/dial-code")
+def dial_code(number: str, user: dict = Depends(current_user)) -> dict:
+    """A QR code that opens a phone's dialler on this number, for a Call button pressed on a computer.
+
+    A number written with its country code (a leading +, or more than ten
+    digits not starting with the trunk 0) is dialled as one; anything else is
+    dialled as written, which on the agency's phones is a local number.
+    """
+    written = number.strip()
+    digits = re.sub(r"\D", "", written)
+    if not _DIALABLE.match(written) or not 6 <= len(digits) <= 15:
+        raise HTTPException(status_code=422, detail="That is not a phone number.")
+    international = written.startswith("+") or (len(digits) > 10 and not digits.startswith("0"))
+    tel = f"tel:+{digits}" if international else f"tel:{digits}"
+    segno = _segno()
+    return {
+        "tel": tel,
+        "qr_svg": segno.make(tel, error="m").svg_data_uri(scale=6, border=2, dark="#0b1220", light="#ffffff")
+        if segno else None,
+    }
 
 
 @router.post("/app")
