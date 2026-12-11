@@ -11,6 +11,8 @@ The words mean what the phone's own Team report means by them
 (`app.mobile_team`), so the CRM and the app never disagree about a number:
 
 * **picked**: the call connected, `duration_sec > 0`, whichever way it went.
+  A missed or declined call is stored with no talk time even when the phone
+  sent how long it rang (`mobile_calls.talk_and_ring`), so it is never picked.
 * **not picked**: every other call, split by why:
     - `not_answered`, dialled by the recruiter and nobody answered;
     - `missed`, rang on the recruiter's phone and nobody answered;

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 from datetime import date, datetime, timedelta, timezone
 from unittest.mock import patch
 
@@ -148,6 +149,33 @@ def test_the_week_in_figures(env):
     assert (totals["missed_returned"], totals["missed_open"]) == (2, 1)
     assert totals["avg_return_min"] == round((60 + 24 * 60 + 30) / 2)
     assert body["previous"]["calls"] == 1
+
+
+def test_a_missed_call_is_missed_even_when_the_phone_says_how_long_it_rang(env):
+    """Some phones upload a missed call's ring time as its duration; nobody picked it up."""
+    ravi = env["people"]["ravi"]
+    signed_in = env["client"].post("/api/mobile/login", json={
+        "email": ravi.email, "password": "pw", "device_id": "redmi-1", "device_name": "Redmi", "app_version": "0.3.0",
+    })
+    assert signed_in.status_code == 200, signed_in.text
+    for call_id, direction, duration in [("rang-out", "missed", 14), ("turned-down", "rejected", 6)]:
+        sent = env["client"].post(
+            "/api/mobile/calls",
+            data={"metadata": json.dumps({
+                "client_call_id": call_id, "direction": direction, "phone_number": "+919000088888",
+                "started_at": ist(10, 14).isoformat(), "duration_sec": duration,
+            })},
+            headers={"X-Api-Key": signed_in.json()["token"]},
+        )
+        assert sent.status_code == 201, sent.text
+
+    totals = analytics(env)["totals"]
+    assert (totals["calls"], totals["picked"], totals["missed"], totals["declined"]) == (2, 0, 1, 1)
+    assert (totals["talk_sec"], totals["longest_sec"], totals["pickup_rate"]) == (0, 0, 0.0)
+    assert log(env, status="picked")["total"] == 0
+    assert {(row["status"], row["duration_sec"]) for row in log(env)["items"]} == {("missed", 0), ("declined", 0)}
+    # Ringing is not an answer: the missed call is still waiting to be returned.
+    assert (totals["missed_open"], totals["missed_returned"]) == (1, 0)
 
 
 def test_every_person_who_can_carry_a_phone_is_listed_quiet_ones_included(env):

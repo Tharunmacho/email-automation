@@ -22,6 +22,17 @@ with the stored `server_call_id`, which the app treats as success. The one
 exception is a recording that reached the phone after the call was uploaded:
 a repeat upload that carries audio for a call stored without any is attached
 (200) instead of refused.
+
+`duration_sec` is talk time
+---------------------------
+Every "picked" count, every talk-time total and the phone's own Team screen
+read a call as connected when `duration_sec` is above zero. Some phones write
+how long a missed or declined call rang as its duration, so on those calls it
+is stored as zero and the ring time is kept apart, in `ring_sec`
+(`talk_and_ring`). Nobody talked, however long it rang.
+
+A phone also sends the work SIM's calls from the 30 days before it was linked,
+so `started_at` can be well before the device's first sign-in.
 """
 from __future__ import annotations
 
@@ -63,6 +74,9 @@ CALLS = "mobile_calls"
 MAX_RECORDING_BYTES = 80 * 1024 * 1024
 
 DISPOSITIONS = ["interested", "callback", "not_interested", "not_reachable", "wrong_number", "dnd"]
+
+#: Calls nobody talked on: the phone rang and was not picked up, or was turned down.
+UNANSWERED_DIRECTIONS = ("missed", "rejected")
 
 #: The business runs on Indian time; a timestamp the app sends without an
 #: offset (older builds did) is read as local, and day filters use local days.
@@ -364,6 +378,18 @@ def _store_recording(server_call_id: str, recording: dict) -> dict:
     }
 
 
+def talk_and_ring(direction: str, duration_sec: int) -> tuple[int, Optional[int]]:
+    """A call's talk time, and how long it rang when that is what the phone sent as its duration.
+
+    On a missed or declined call nobody talked, so a duration above zero there
+    is ring time. Stored as talk time it would turn a missed call into a picked
+    one everywhere a figure is drawn.
+    """
+    if direction in UNANSWERED_DIRECTIONS and duration_sec > 0:
+        return 0, duration_sec
+    return duration_sec, None
+
+
 def _answer_existing(existing: dict, user, recording: Optional[dict]) -> JSONResponse:
     """A repeat of a call already stored: attach late audio, else 409."""
     server_call_id = existing["_id"]
@@ -400,6 +426,7 @@ def upload_call(
     server_call_id = uuid.uuid4().hex
     stored = _store_recording(server_call_id, audio) if audio else None
     now = _now()
+    talk_sec, ring_sec = talk_and_ring(meta.direction, meta.duration_sec)
     doc = {
         "_id": server_call_id,
         "client_call_id": meta.client_call_id,
@@ -414,7 +441,8 @@ def upload_call(
         "started_at": _as_utc(meta.started_at),
         "ended_at": _as_utc(meta.ended_at),
         "follow_up_at": _as_utc(meta.follow_up_at),
-        "duration_sec": meta.duration_sec,
+        "duration_sec": talk_sec,
+        "ring_sec": ring_sec,
         "sim_slot": meta.sim_slot,
         "disposition": meta.disposition,
         "notes": meta.notes,
@@ -439,7 +467,7 @@ def upload_call(
         raise
     log.info(
         "Mobile call %s stored for %s (%s, %ss, recording=%s)",
-        server_call_id, user.id, meta.direction, meta.duration_sec, bool(stored),
+        server_call_id, user.id, meta.direction, talk_sec, bool(stored),
     )
     return JSONResponse(status_code=201, content={"server_call_id": server_call_id, "status": "stored"})
 
@@ -564,6 +592,34 @@ def revoke_device(device_doc_id: str, user: dict = Depends(current_user)) -> dic
     return {"status": "revoked"}
 
 
+def _repair_ring_times(calls) -> None:
+    """Missed and declined calls stored with their ring time as talk time: set that right.
+
+    Calls uploaded before `talk_and_ring` kept whatever duration the phone
+    sent, so a missed call that rang for twelve seconds read as picked, with
+    twelve seconds of talk. Each is repaired to what an upload stores now: no
+    talk time, the ring time in `ring_sec`.
+
+    Safe to run at every start: it matches only calls still in the old shape,
+    and the update names the value it read, so two workers starting together
+    cannot write a ring time of zero over the real one.
+    """
+    stale = calls.find(
+        {"direction": {"$in": list(UNANSWERED_DIRECTIONS)}, "duration_sec": {"$gt": 0}},
+        {"duration_sec": 1},
+    )
+    repaired = 0
+    for row in stale:
+        rang = row["duration_sec"]
+        result = calls.update_one(
+            {"_id": row["_id"], "duration_sec": rang},
+            {"$set": {"duration_sec": 0, "ring_sec": rang}},
+        )
+        repaired += result.modified_count
+    if repaired:
+        log.info("Moved the ring time out of the talk time of %s missed or declined mobile call(s)", repaired)
+
+
 def ensure_mobile_call_indexes() -> None:
     devices = get_db()[DEVICES]
     ensure_index(devices, [("token_hash", ASCENDING)], "mobile_device_token", unique=True)
@@ -576,3 +632,9 @@ def ensure_mobile_call_indexes() -> None:
     from app.mobile_pairing import ensure_pairing_indexes
 
     ensure_pairing_indexes()
+    # Not an index, but it belongs to the same start-up step: until it has run,
+    # calls stored by an older release still count a missed call as picked.
+    try:
+        _repair_ring_times(calls)
+    except Exception as exc:  # noqa: BLE001 - a repair that fails must not stop the API starting
+        log.warning("Could not repair the ring times of stored mobile calls: %s", exc)

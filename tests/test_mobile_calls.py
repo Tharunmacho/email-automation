@@ -231,6 +231,25 @@ def test_naive_timestamps_are_read_as_indian_time(env):
     assert doc["ended_at"] is None
 
 
+def test_a_missed_or_declined_call_is_stored_with_no_talk_time_however_long_it_rang(env):
+    """Some phones send how long a missed call rang as its duration: that is not talk."""
+    token = login(env, "ravi")
+    for call_id, direction, duration in [
+        ("rang-out", "missed", 14), ("turned-down", "rejected", 6), ("missed-plain", "missed", 0),
+        ("answered", "incoming", 75), ("dialled", "outgoing", 31), ("nobody-home", "outgoing", 0),
+    ]:
+        assert upload(env, token, meta(call_id, direction=direction, duration_sec=duration)).status_code == 201
+    stored = {
+        doc["client_call_id"]: (doc["duration_sec"], doc["ring_sec"])
+        for doc in env["db"][mobile.CALLS].find()
+    }
+    assert stored == {
+        "rang-out": (0, 14), "turned-down": (0, 6), "missed-plain": (0, None),
+        # A call that connected keeps its talk time, whichever way it went.
+        "answered": (75, None), "dialled": (31, None), "nobody-home": (0, None),
+    }
+
+
 def test_repeat_upload_is_409_and_late_recording_is_attached(env):
     token = login(env, "ravi")
     first = upload(env, token, meta())
@@ -422,6 +441,34 @@ def test_devices_hide_the_token_hash_and_can_be_revoked(env):
     assert client.delete(f"/api/mobile/devices/{arun_doc['_id']}").json() == {"status": "revoked"}
     assert client.get("/api/mobile/me", headers={"X-Api-Key": arun}).status_code == 401
     assert client.get("/api/mobile/me", headers={"X-Api-Key": ravi}).status_code == 200
+
+
+def test_calls_stored_with_a_ring_time_as_talk_time_are_set_right_at_start_up():
+    db = mongomock.MongoClient(tz_aware=True)["repair"]
+    old = [
+        ("rang-out", "missed", 12), ("turned-down", "rejected", 5), ("missed-plain", "missed", 0),
+        ("answered", "incoming", 40), ("dialled", "outgoing", 30),
+    ]
+    db[mobile.CALLS].insert_many([
+        {"_id": call_id, "client_call_id": call_id, "direction": direction, "duration_sec": duration}
+        for call_id, direction, duration in old
+    ])
+    with patch("app.mobile_calls.get_db", return_value=db):
+        mobile.ensure_mobile_call_indexes()
+        mobile.ensure_mobile_call_indexes()  # Every start runs it: the second finds nothing to do.
+    after = {doc["_id"]: (doc["duration_sec"], doc.get("ring_sec")) for doc in db[mobile.CALLS].find()}
+    assert after == {
+        "rang-out": (0, 12), "turned-down": (0, 5), "missed-plain": (0, None),
+        "answered": (40, None), "dialled": (30, None),
+    }
+
+
+def test_a_repair_that_fails_does_not_stop_the_start_up():
+    db = mongomock.MongoClient(tz_aware=True)["repair-fails"]
+    with patch("app.mobile_calls.get_db", return_value=db), \
+         patch("app.mobile_calls._repair_ring_times", side_effect=RuntimeError("database busy")):
+        mobile.ensure_mobile_call_indexes()
+    assert "mobile_call_client_id" in db[mobile.CALLS].index_information()
 
 
 def test_indexes_make_client_call_id_unique():
